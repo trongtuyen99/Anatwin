@@ -2,7 +2,9 @@ import * as THREE from "three";
 import "./style.css";
 import { dropSource, loadCase, urlSource, type LoadedCase, type PackageSource } from "./pkg/load";
 import type { Structure } from "./pkg/types";
-import { ResectionModel, territoryTexture, type Plane, type ResectionState } from "./resection/resection";
+import { preloadBoolean, splitLiver } from "./resection/boolean";
+import { ResectionModel, territoryTexture, type ResectionState } from "./resection/resection";
+import { cloneCut, evaluator, normalOf, type CutSurface } from "./resection/surface";
 import { shared, type TerritoryTextures } from "./scene/materials";
 import { LAYERS, Viewer, type LayerId } from "./scene/viewer";
 import { countUp, fmt, h } from "./ui/dom";
@@ -219,16 +221,23 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
   const timing = h("div.sub.mono.dim");
   const lostRow = h("div.sub.mono");
   const startBtn = h("button.primary", { onclick: () => toggle() }, "Start resection");
+  const curvedCb = h("input", { type: "checkbox", onchange: () => viewer.cut.setCurved(curvedCb.checked) });
+  const suggestBtn = h("button", { onclick: () => void suggest() }, "Suggest cut");
+  const commitBtn = h("button.primary", { onclick: () => void commit() }, "Commit cut");
+  const commitInfo = h("div.sub.mono");
+  const editBtns = h("div.buttons");
   const moveBtn = h("button", { onclick: () => setMode("translate") }, "Move (T)");
   const rotBtn = h("button", { onclick: () => setMode("rotate") }, "Tilt (E)");
-  const hideCb = h("input", { type: "checkbox", onchange: () => (shared.uHideResected.value = hideCb.checked ? 1 : 0) });
+  const hideCb = h("input", {
+    type: "checkbox",
+    onchange: () => { if (!committed) shared.uHideResected.value = hideCb.checked ? 1 : 0; },
+  });
   const planCb = h("input", { type: "checkbox", onchange: () => viewer.showGhost(planCb.checked) });
-  const slots: (Plane | null)[] = [null, null, null];
+  const slots: (CutSurface | null)[] = [null, null, null];
   const slotRow = h("div.buttons");
   const body = h("div.resect-body", { hidden: true },
-    h("div.buttons", {}, moveBtn, rotBtn,
-      h("button", { onclick: () => viewer.nudgePlane(-2) }, "−2 mm ["),
-      h("button", { onclick: () => viewer.nudgePlane(2) }, "+2 mm ]")),
+    editBtns,
+    h("label.check", { title: "Drag the 9 handles along the surface normal" }, curvedCb, "Curved surface (3 × 3 handles)"),
     stat("Liver remaining", remnant, " %"), remTag,
     stat("Functional remnant", functional, " %"), lostRow,
     stat("Removed", resected, " ml"),
@@ -238,6 +247,7 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
     viewer.hasGhost ? h("label.check", {}, planCb, "Show actual surgical plan") : null,
     planDiff,
     h("div.stat-label", {}, "Saved cuts"), slotRow,
+    h("div.buttons", {}, commitBtn), commitInfo,
     timing,
   );
   right.append(h("div.card", {}, h("h3", {}, "Virtual resection"), startBtn, body));
@@ -247,8 +257,9 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
       const name = "ABC"[i];
       return h("button", {
         onclick: (e: Event) => {
-          if ((e as MouseEvent).shiftKey || !p) slots[i] = viewer.getPlane();
-          else viewer.setPlane(p);
+          if (committed) return;
+          if ((e as MouseEvent).shiftKey || !p) slots[i] = viewer.cut.get();
+          else setCut(p);
           drawSlots();
         },
         title: p ? "Click: recall · Shift+click: overwrite" : "Click: save current cut",
@@ -257,32 +268,95 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
   };
   drawSlots();
 
+  editBtns.append(moveBtn, rotBtn,
+    h("button", { onclick: () => viewer.cut.nudge(-2) }, "−2 mm ["),
+    h("button", { onclick: () => viewer.cut.nudge(2) }, "+2 mm ]"),
+    suggestBtn);
+
+  const liverS = m.structures.find((s) => s.role === "target");
+  const liverC = new THREE.Vector3(...(liverS?.centroid ?? [0, 0, 0]));
   let active = false;
+  let committed = false;
+  preloadBoolean();
+
+  function setCut(c: CutSurface) {
+    viewer.cut.set(c);
+    curvedCb.checked = viewer.cut.isCurved;
+  }
+  async function suggest() {
+    if (committed) return;
+    suggestBtn.textContent = "Searching…";
+    suggestBtn.disabled = true;
+    const t0 = performance.now();
+    const c = await resection!.suggest(liverC, curvedCb.checked);
+    setCut(c);
+    suggestBtn.textContent = "Suggest cut";
+    suggestBtn.disabled = false;
+    console.info(`cut suggestion (${curvedCb.checked ? "curved" : "flat"}) in ${(performance.now() - t0).toFixed(0)} ms`);
+  }
   function toggle() {
+    if (committed) uncommit();
     active = !active;
     startBtn.textContent = active ? "Stop resection" : "Start resection";
     body.hidden = !active;
-    viewer.enablePlane(active);
+    viewer.cut.setEnabled(active);
     if (active) {
       setMode("translate");
-      const liverC = new THREE.Vector3(...(m.structures.find((s) => s.role === "target")?.centroid ?? [0, 0, 0]));
       applyPreset("liver");
-      void resection!.defaultPlane(liverC).then((p) => viewer.setPlane(p));
+      void suggest();
     } else {
       shared.uHideResected.value = 0;
       hideCb.checked = false;
     }
   }
   function setMode(mode: "translate" | "rotate") {
-    viewer.setGizmoMode(mode);
+    viewer.cut.setMode(mode);
     moveBtn.classList.toggle("on", mode === "translate");
     rotBtn.classList.toggle("on", mode === "rotate");
   }
 
-  viewer.onPlaneChange = (p) => {
+  /** Mesh boolean with manifold-3d, then lift the removed piece out (F3 commit). */
+  async function commit() {
+    if (committed) return uncommit();
+    const liverMesh = liverS && c.meshes.get(liverS.id);
+    if (!liverMesh) return;
+    commitBtn.disabled = true;
+    commitBtn.textContent = "Cutting…";
+    const cut = cloneCut(viewer.cut.get());
+    const sign = resection!.resectSign(cut);
+    try {
+      const r = await splitLiver(liverMesh, cut, sign);
+      const ev = evaluator(cut);
+      const carry = m.structures
+        .filter((t) => t.group === "tumor" && t.centroid && ev.f(t.centroid[0], t.centroid[1], t.centroid[2]) * sign > 0)
+        .map((t) => t.id);
+      viewer.showCommitted(r.remnant, r.resected, normalOf(cut).multiplyScalar(sign), carry);
+      viewer.cut.setLocked(true);
+      committed = true;
+      commitBtn.textContent = "Edit cut again";
+      commitInfo.textContent = `mesh boolean ${r.ms.toFixed(0)} ms · ${fmt(r.remnant.indices.length / 3)} + ${fmt(r.resected.indices.length / 3)} triangles`;
+      editBtns.hidden = true;
+    } catch (err) {
+      showToast(`Cut failed: ${(err as Error).message}`, true);
+      commitBtn.textContent = "Commit cut";
+    } finally {
+      commitBtn.disabled = false;
+    }
+  }
+  function uncommit() {
+    viewer.clearCommitted();
+    viewer.cut.setLocked(false);
+    shared.uHideResected.value = hideCb.checked ? 1 : 0;
+    committed = false;
+    commitBtn.textContent = "Commit cut";
+    commitInfo.textContent = "";
+    editBtns.hidden = false;
+  }
+
+  viewer.cut.onChange = (cut) => {
     if (!active) return;
-    shared.uResectSign.value = resection!.resectSign(p);
-    void resection!.update(p);
+    shared.uResectSign.value = resection!.resectSign(cut);
+    void resection!.update(cut);
   };
 
   resection.onResult = (r: ResectionState) => {
@@ -315,11 +389,11 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
     if ((e.target as HTMLElement).tagName === "INPUT") return;
     if (e.key === "Escape") select(null);
     if (e.key === "r" && !e.ctrlKey) viewer.resetCamera();
-    if (!active) return;
+    if (!active || committed) return;
     if (e.key === "t") setMode("translate");
     if (e.key === "e") setMode("rotate");
-    if (e.key === "[") viewer.nudgePlane(-2);
-    if (e.key === "]") viewer.nudgePlane(2);
+    if (e.key === "[") viewer.cut.nudge(-2);
+    if (e.key === "]") viewer.cut.nudge(2);
   };
 }
 
@@ -354,3 +428,6 @@ viewer.onHover = (s) => {
 // ?case=<url> opens a package directly (used by the demo kiosk and tests)
 const q = new URLSearchParams(location.search).get("case");
 if (q) open(urlSource(q));
+
+// dev-only handle for automated UI checks
+if (import.meta.env.DEV) (window as unknown as { anatwin: unknown }).anatwin = { viewer };

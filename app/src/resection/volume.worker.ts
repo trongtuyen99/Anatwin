@@ -1,4 +1,5 @@
 /// <reference lib="webworker" />
+import { evalPacked, isFlatPacked } from "./cutmath";
 // Counts liver voxels on each side of the resection plane (F3, <= 100 ms per update).
 
 export interface InitMsg {
@@ -14,7 +15,7 @@ export interface InitMsg {
 export interface UpdateMsg {
   type: "update";
   seq: number;
-  plane: [number, number, number, number]; // n, d: f(p) = n.p - d
+  cut: Float32Array; // packed surface (see cutmath.ts)
   sign: number; // f * sign > 0 on the resected side
   lostPortal: Uint8Array; // per branch id, 1 = no inflow
   lostHepatic: Uint8Array; // per branch id, 1 = no outflow
@@ -22,8 +23,7 @@ export interface UpdateMsg {
 
 export interface SuggestMsg {
   type: "suggest";
-  normals: Float32Array; // 3 per candidate
-  ds: Float32Array; // plane offset per candidate; positive side is removed
+  cuts: Float32Array; // PACKED_LEN floats per candidate; f > 0 side is removed
   lostPortal: Uint8Array; // 256 flags per candidate
   lostHepatic: Uint8Array;
   stride: number; // voxel subsampling
@@ -84,14 +84,28 @@ function init(m: InitMsg) {
       }
 }
 
+const PACKED = 22;
+
+/** f(p) per voxel for one surface, into F (flat surfaces skip the height term). */
+let F = new Float32Array(0);
+function evalAll(pk: Float32Array, off: number, stride: number) {
+  if (F.length !== N) F = new Float32Array(N);
+  if (isFlatPacked(pk, off)) {
+    const a = pk[off + 8], b = pk[off + 9], c = pk[off + 10], d = pk[off + 11];
+    for (let i = 0; i < N; i += stride) F[i] = a * X[i] + b * Y[i] + c * Z[i] + d;
+  } else {
+    for (let i = 0; i < N; i += stride) F[i] = evalPacked(pk, off, X[i], Y[i], Z[i]);
+  }
+}
+
 function update(m: UpdateMsg): Result {
   const t0 = performance.now();
-  const [nx, ny, nz, d] = m.plane;
+  evalAll(m.cut, 0, 1);
   const s = m.sign;
   const lp = m.lostPortal, lh = m.lostHepatic;
   let liver = 0, rem = 0, res = 0, dev = 0, con = 0, lostAny = 0, tum = 0, tumRes = 0;
   for (let i = 0; i < N; i++) {
-    const resected = (nx * X[i] + ny * Y[i] + nz * Z[i] - d) * s > 0;
+    const resected = F[i] * s > 0;
     if (T[i]) {
       tum++;
       if (resected) tumRes++;
@@ -114,15 +128,16 @@ function update(m: UpdateMsg): Result {
 }
 
 function suggest(m: SuggestMsg): SuggestResult {
-  const n = m.ds.length;
+  const n = m.cuts.length / PACKED;
   const counts = new Uint32Array(n);
   for (let c = 0; c < n; c++) {
-    const a = m.normals[3 * c], b = m.normals[3 * c + 1], g = m.normals[3 * c + 2], d = m.ds[c];
+    evalAll(m.cuts, c * PACKED, m.stride);
     const lp = m.lostPortal.subarray(256 * c, 256 * c + 256);
     const lh = m.lostHepatic.subarray(256 * c, 256 * c + 256);
     let k = 0;
     for (let i = 0; i < N; i += m.stride) {
-      if (a * X[i] + b * Y[i] + g * Z[i] > d || lp[P[i]] || lh[H[i]]) k++;
+      if (T[i]) continue;
+      if (F[i] > 0 || lp[P[i]] || lh[H[i]]) k++;
     }
     counts[c] = k;
   }

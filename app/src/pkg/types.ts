@@ -85,6 +85,10 @@ export interface VesselGraph {
 export interface MeshData {
   positions: Float32Array;
   indices: Uint32Array;
+  /** per vertex, set after a mesh boolean: 1 on faces created by the cut */
+  cutFace?: Float32Array;
+  /** per vertex: 1 on the rim where the cut meets the original surface */
+  rim?: Float32Array;
 }
 
 export interface Volume {

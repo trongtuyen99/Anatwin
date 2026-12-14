@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import type { I18n, Manifest, VesselGraph, Volume } from "../pkg/types";
+import { cloneCut, cutFromPlane, evaluator, packCut, PACKED_LEN, type CutSurface } from "./surface";
 import type { InitMsg, Result, SuggestMsg, SuggestResult, UpdateMsg } from "./volume.worker";
 
 export interface CutBranch {
@@ -12,17 +13,12 @@ export interface CutBranch {
 export interface ResectionState extends Result {
   remnantPercent: number;
   functionalPercent: number;
-  /** min distance plane -> tumor surface (mm); negative when the plane cuts a tumor */
+  /** min distance cut surface -> tumor surface (mm); 0 when the cut goes through a tumor */
   margin_mm: number;
   cutsTumor: boolean;
   tumorsLeftBehind: string[];
   cutBranches: CutBranch[];
   hasTerritories: boolean;
-}
-
-export interface Plane {
-  normal: THREE.Vector3;
-  d: number;
 }
 
 interface TreeIndex {
@@ -70,7 +66,7 @@ function indexTree(vessel: string, g: VesselGraph): TreeIndex {
 }
 
 /**
- * Virtual resection (F3) for a planar cut. Volumes are counted in a worker;
+ * Virtual resection (F3) for a flat or curved cut surface. Volumes are counted in a worker;
  * cut branches and lost territories are derived from the vessel trees here.
  */
 export class ResectionModel {
@@ -132,72 +128,108 @@ export class ResectionModel {
     return this.trees.find((t) => t.vessel === vessel)?.texture;
   }
 
-  /** Sign of the plane function on the side holding the first tumor. */
-  resectSign(p: Plane): number {
+  /** Sign of f on the side holding the first tumor. */
+  resectSign(c: CutSurface): number {
     const t = this.tumors[0];
     if (!t) return 1;
-    return p.normal.dot(t.centroid) - p.d >= 0 ? 1 : -1;
+    return evaluator(c).f(t.centroid.x, t.centroid.y, t.centroid.z) >= 0 ? 1 : -1;
   }
 
   private onSuggest?: (counts: Uint32Array) => void;
 
-  /** Plane through the tumor's far side, offset by the resection margin. */
-  private planeFor(n: THREE.Vector3): Plane {
+  /** Plane through the tumor's far side, offset by the resection margin; origin under the tumor. */
+  private planeFor(n: THREE.Vector3): CutSurface {
     const t = this.tumors[0];
     let minS = Infinity;
     for (let i = 0; i < t.verts.length; i += 3) {
       minS = Math.min(minS, n.x * t.verts[i] + n.y * t.verts[i + 1] + n.z * t.verts[i + 2]);
     }
-    return { normal: n.clone(), d: minS - this.manifest.thresholds.resectionMargin_mm - 2 };
+    return cutFromPlane(n, minS - this.manifest.thresholds.resectionMargin_mm - 2, t.centroid);
   }
 
   /**
-   * Starting cut: among ~400 plane directions that keep the tumor plus margin on
-   * the removed side, pick the one that keeps the most functional liver
-   * (remnant minus territories that lose inflow or outflow).
+   * Bowl around the tumor: edges and corners raised by `rise` toward the
+   * removed side, then the whole surface shifted so the tumor keeps the margin.
    */
-  async defaultPlane(liverCentroid: THREE.Vector3): Promise<Plane> {
+  private bowlFor(base: CutSurface, rise: number, S: number): CutSurface {
+    const c = cloneCut(base);
+    c.S = S;
+    c.h = [rise, rise, rise, rise, 0, rise, rise, rise, rise];
+    const target = this.manifest.thresholds.resectionMargin_mm + 2;
     const t = this.tumors[0];
-    if (!t) return { normal: new THREE.Vector3(1, 0, 0), d: liverCentroid.x };
-    const fallback = this.planeFor(t.centroid.clone().sub(liverCentroid).normalize());
-    if (!this.liver) return fallback;
-    await this.ready;
-    const K = 400;
-    const normals = new Float32Array(3 * K);
-    const ds = new Float32Array(K);
-    const cands: Plane[] = [];
+    for (let it = 0; it < 3; it++) {
+      const e = evaluator(c);
+      let m = Infinity;
+      for (let i = 0; i < t.verts.length; i += 3) m = Math.min(m, e.dist(t.verts[i], t.verts[i + 1], t.verts[i + 2]));
+      const shift = m - target;
+      if (Math.abs(shift) < 0.2) break;
+      c.h = c.h.map((x) => x + shift);
+    }
+    return c;
+  }
+
+  /** Count non-functional liver (removed + lost) for each candidate in the worker. */
+  private async score(cands: CutSurface[]): Promise<Uint32Array> {
+    const K = cands.length;
+    const cuts = new Float32Array(PACKED_LEN * K);
     const lostP = new Uint8Array(256 * K);
     const lostH = new Uint8Array(256 * K);
+    cands.forEach((c, i) => {
+      packCut(c, cuts, PACKED_LEN * i);
+      const { flags } = this.lostFlags(c, 1);
+      lostP.set(this.flagsByFlow(flags, "towards_leaves"), 256 * i);
+      lostH.set(this.flagsByFlow(flags, "towards_root"), 256 * i);
+    });
+    return new Promise<Uint32Array>((res) => {
+      this.onSuggest = res;
+      const msg: SuggestMsg = { type: "suggest", cuts, lostPortal: lostP, lostHepatic: lostH, stride: 7 };
+      this.worker.postMessage(msg);
+    });
+  }
+
+  private planeCandidates(K = 400): CutSurface[] {
+    const out: CutSurface[] = [];
     for (let i = 0; i < K; i++) {
       // Fibonacci sphere
       const z = 1 - (2 * (i + 0.5)) / K;
       const r = Math.sqrt(1 - z * z);
       const phi = i * Math.PI * (3 - Math.sqrt(5));
-      const p = this.planeFor(new THREE.Vector3(r * Math.cos(phi), r * Math.sin(phi), z));
-      cands.push(p);
-      normals.set([p.normal.x, p.normal.y, p.normal.z], 3 * i);
-      ds[i] = p.d;
-      const { flags } = this.lostFlags(p, 1);
-      lostP.set(this.flagsByFlow(flags, "towards_leaves"), 256 * i);
-      lostH.set(this.flagsByFlow(flags, "towards_root"), 256 * i);
+      out.push(this.planeFor(new THREE.Vector3(r * Math.cos(phi), r * Math.sin(phi), z)));
     }
-    const counts = await new Promise<Uint32Array>((res) => {
-      this.onSuggest = res;
-      const msg: SuggestMsg = { type: "suggest", normals, ds, lostPortal: lostP, lostHepatic: lostH, stride: 7 };
-      this.worker.postMessage(msg);
-    });
+    return out;
+  }
+
+  /**
+   * Suggested cut that keeps the tumor plus margin on the removed side and
+   * keeps the most functional liver. Flat: ~400 plane directions. Curved: the
+   * 5 best directions, each bent into a bowl of several depths and widths.
+   */
+  async suggest(liverCentroid: THREE.Vector3, curved: boolean): Promise<CutSurface> {
+    const t = this.tumors[0];
+    if (!t) return cutFromPlane(new THREE.Vector3(1, 0, 0), liverCentroid.x, liverCentroid);
+    if (!this.liver) return this.planeFor(t.centroid.clone().sub(liverCentroid).normalize());
+    await this.ready;
+    const planes = this.planeCandidates();
+    const pc = await this.score(planes);
+    const order = [...pc.keys()].sort((x, y) => pc[x] - pc[y]);
+    if (!curved) return planes[order[0]];
+    const cands: CutSurface[] = [];
+    for (const i of order.slice(0, 5))
+      for (const S of [35, 50, 70])
+        for (let rise = 0; rise <= 90; rise += 10) cands.push(this.bowlFor(planes[i], rise, S));
+    const cc = await this.score(cands);
     let best = 0;
-    for (let i = 1; i < K; i++) if (counts[i] < counts[best]) best = i;
+    for (let i = 1; i < cands.length; i++) if (cc[i] < cc[best]) best = i;
     return cands[best];
   }
 
-  async update(p: Plane) {
+  async update(c: CutSurface) {
     await this.ready;
-    const sign = this.resectSign(p);
-    this.computeGraphs(p, sign);
-    this.computeMargins(p, sign);
+    const sign = this.resectSign(c);
+    this.computeGraphs(c, sign);
+    this.computeMargins(c, sign);
     const msg: UpdateMsg = {
-      type: "update", seq: ++this.seq, plane: [p.normal.x, p.normal.y, p.normal.z, p.d], sign,
+      type: "update", seq: ++this.seq, cut: packCut(c), sign,
       lostPortal: this.trees.find((t) => t.graph.flow === "towards_leaves")?.flags.slice() ?? new Uint8Array(256),
       lostHepatic: this.trees.find((t) => t.graph.flow === "towards_root")?.flags.slice() ?? new Uint8Array(256),
     };
@@ -234,14 +266,14 @@ export class ResectionModel {
     });
   }
 
-  private computeMargins(p: Plane, sign: number) {
-    const n = p.normal;
+  private computeMargins(c: CutSurface, sign: number) {
+    const e = evaluator(c);
     let margin = Infinity, cuts = false;
     const left: string[] = [];
     this.tumors.forEach((t, ti) => {
       let mn = Infinity, mx = -Infinity;
       for (let i = 0; i < t.verts.length; i += 3) {
-        const s = (n.x * t.verts[i] + n.y * t.verts[i + 1] + n.z * t.verts[i + 2] - p.d) * sign;
+        const s = e.dist(t.verts[i], t.verts[i + 1], t.verts[i + 2]) * sign;
         mn = Math.min(mn, s);
         mx = Math.max(mx, s);
       }
@@ -254,16 +286,18 @@ export class ResectionModel {
     this.latest.left = left;
   }
 
-  /** Lost-branch flags per tree for a plane. Pure: does not touch textures. */
-  private lostFlags(p: Plane, sign: number): { flags: Map<string, Uint8Array>; cut: CutBranch[] } {
+  /** Lost-branch flags per tree for a surface. Pure: does not touch textures. */
+  private lostFlags(c: CutSurface, sign: number): { flags: Map<string, Uint8Array>; cut: CutBranch[] } {
     const cut: CutBranch[] = [];
     const flags = new Map<string, Uint8Array>();
+    const ev = evaluator(c);
     const a = new THREE.Vector3(), b = new THREE.Vector3(), x = new THREE.Vector3();
-    const f = (v: THREE.Vector3) => (p.normal.dot(v) - p.d) * sign;
+    const f = (v: THREE.Vector3) => ev.f(v.x, v.y, v.z) * sign;
     const inLiver = (v: THREE.Vector3) => !this.liver || this.liver.at(v) > 0;
     for (const t of this.trees) {
       const g = t.graph;
       const lost = new Uint8Array(g.branches.length);
+      const crossed = new Uint8Array(g.branches.length);
       const fl = new Uint8Array(256);
       for (const bi of t.order) {
         const br = g.branches[bi];
@@ -274,14 +308,17 @@ export class ResectionModel {
           const fa = f(a), fb = f(b);
           if ((fa > 0) === (fb > 0)) continue;
           x.lerpVectors(a, b, fa / (fa - fb));
-          // only cuts inside the liver count (the plane is infinite)
+          // only cuts inside the liver count (the surface is unbounded)
           if (inLiver(x)) { crosses = true; break; }
         }
         // a branch that starts inside the removed liver is gone with it
         const start = a.fromArray(g.nodes[br.nodes[Math.min(1, br.nodes.length - 1)]].p);
         const startResected = f(start) > 0 && inLiver(start);
+        // The cut branch keeps its upstream part, so its own territory stays
+        // supplied; everything beyond the cut point (its children) is lost.
         const pi = t.parentIdx[bi];
-        lost[bi] = (pi != null && lost[pi]) || crosses || startResected ? 1 : 0;
+        crossed[bi] = crosses ? 1 : 0;
+        lost[bi] = (pi != null && (lost[pi] || crossed[pi])) || startResected ? 1 : 0;
         if (lost[bi] && br.id < 256) fl[br.id] = 1;
         if (crosses) {
           const r = br.meanRadius_mm ?? Math.max(...br.nodes.map((n) => g.nodes[n].r));
@@ -299,8 +336,8 @@ export class ResectionModel {
     return (t && flags.get(t.vessel)) || new Uint8Array(256);
   }
 
-  private computeGraphs(p: Plane, sign: number) {
-    const { flags, cut } = this.lostFlags(p, sign);
+  private computeGraphs(c: CutSurface, sign: number) {
+    const { flags, cut } = this.lostFlags(c, sign);
     for (const t of this.trees) {
       const fl = flags.get(t.vessel)!;
       t.flags.set(fl);

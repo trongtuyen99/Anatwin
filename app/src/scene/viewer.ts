@@ -1,8 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { TransformControls } from "three/examples/jsm/controls/TransformControls.js";
 import type { MeshData, Structure } from "../pkg/types";
-import type { Plane } from "../resection/resection";
+import { CutWidget } from "./cutWidget";
 import { glassMaterial, liverMaterial, shared, solidMaterial, type TerritoryTextures } from "./materials";
 
 export type LayerId =
@@ -60,17 +59,16 @@ export class Viewer {
   private pointer = new THREE.Vector2();
   private pointerDirty = false;
   private bounds = new THREE.Box3();
-  private planeObj = new THREE.Object3D();
-  private planeVisual: THREE.Group;
-  private gizmo: TransformControls;
+  readonly cut: CutWidget;
   private ghost?: THREE.Mesh;
+  private terr?: TerritoryTextures;
+  private committed: THREE.Object3D[] = [];
   private fpsFrames = 0;
   private fpsT0 = performance.now();
   fps = 0;
 
   onHover: (s: Structure | null) => void = () => {};
   onSelect: (s: Structure | null) => void = () => {};
-  onPlaneChange: (p: Plane) => void = () => {};
 
   constructor(private container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
@@ -84,32 +82,7 @@ export class Viewer {
     this.controls.dampingFactor = 0.08;
     this.scene.add(this.root);
 
-    // resection plane: visual + transform gizmo
-    this.planeVisual = new THREE.Group();
-    const quad = new THREE.Mesh(
-      new THREE.PlaneGeometry(220, 220),
-      new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false }),
-    );
-    const edge = new THREE.LineSegments(
-      new THREE.EdgesGeometry(new THREE.PlaneGeometry(220, 220)),
-      new THREE.LineBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.6 }),
-    );
-    const grid = new THREE.GridHelper(220, 11, 0x22d3ee, 0x22d3ee);
-    grid.rotation.x = Math.PI / 2;
-    (grid.material as THREE.Material).transparent = true;
-    (grid.material as THREE.Material).opacity = 0.12;
-    this.planeVisual.add(quad, edge, grid);
-    this.planeVisual.renderOrder = 5;
-    this.planeObj.add(this.planeVisual);
-    this.planeObj.visible = false;
-    this.scene.add(this.planeObj);
-    this.gizmo = new TransformControls(this.camera, this.renderer.domElement);
-    this.gizmo.setSize(1.2);
-    this.gizmo.addEventListener("dragging-changed", (e) => (this.controls.enabled = !e.value));
-    this.gizmo.addEventListener("objectChange", () => this.emitPlane());
-    const helper = this.gizmo.getHelper();
-    helper.visible = false;
-    this.scene.add(helper);
+    this.cut = new CutWidget(this.scene, this.camera, this.renderer.domElement, this.controls);
 
     for (const l of LAYERS) this.layerState.set(l.id, { opacity: l.defaultOpacity, visible: true });
 
@@ -118,7 +91,7 @@ export class Viewer {
     let down = { x: 0, y: 0 };
     el.addEventListener("pointerdown", (e) => (down = { x: e.clientX, y: e.clientY }));
     el.addEventListener("pointerup", (e) => {
-      if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4 || this.gizmo.dragging) return;
+      if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4 || this.cut.dragging) return;
       this.setPointer(e);
       const hit = this.pick();
       this.onSelect(hit?.s ?? null);
@@ -149,10 +122,12 @@ export class Viewer {
     this.items = [];
     this.root.clear();
     this.ghost = undefined;
+    this.committed = [];
   }
 
   build(structures: Structure[], meshes: Map<string, MeshData>, terr?: TerritoryTextures) {
     this.clear();
+    this.terr = terr;
     this.bounds.makeEmpty();
     for (const s of structures) {
       const md = meshes.get(s.id);
@@ -299,53 +274,81 @@ export class Viewer {
     });
   }
 
-  // ---- resection plane ----------------------------------------------------
-  setPlane(p: Plane) {
-    // move the plane origin next to the liver so the gizmo stays on the organ
-    const c = this.boxOf(["liver"]).getCenter(new THREE.Vector3());
-    const offset = c.clone().sub(p.normal.clone().multiplyScalar(p.normal.dot(c) - p.d));
-    this.planeObj.position.copy(offset);
-    this.planeObj.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), p.normal.clone().normalize());
-    this.emitPlane();
+  // ---- committed cut (F3 "Hoạt cảnh chốt") ------------------------------------
+  private geometry(md: MeshData) {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(md.positions, 3));
+    geo.setIndex(new THREE.BufferAttribute(md.indices, 1));
+    const nv = md.positions.length / 3;
+    geo.setAttribute("aCutFace", new THREE.BufferAttribute(md.cutFace ?? new Float32Array(nv), 1));
+    geo.setAttribute("aRim", new THREE.BufferAttribute(md.rim ?? new Float32Array(nv), 1));
+    geo.computeVertexNormals();
+    geo.computeBoundingBox();
+    return geo;
   }
 
-  getPlane(): Plane {
-    const n = new THREE.Vector3(0, 0, 1).applyQuaternion(this.planeObj.quaternion).normalize();
-    return { normal: n, d: n.dot(this.planeObj.position) };
-  }
+  /**
+   * Replace the liver by the boolean result: the remnant stays, the removed
+   * piece (with the tumors inside it) lifts out along `lift` and turns slowly.
+   */
+  showCommitted(remnant: MeshData, resected: MeshData, lift: THREE.Vector3, carry: string[]) {
+    this.clearCommitted();
+    const liver = this.items.find((i) => i.s.role === "target");
+    if (!liver) return;
+    liver.mesh.visible = false;
+    const color = liver.s.color ?? "#B45309";
+    const remMat = liverMaterial(color, this.terr, true);
+    remMat.uniforms.uClipByPlane.value = 0;
+    remMat.uniforms.uForceSide.value = -1;
+    const remMesh = new THREE.Mesh(this.geometry(remnant), remMat);
+    remMesh.renderOrder = 3;
 
-  private emitPlane() {
-    const p = this.getPlane();
-    shared.uPlane.value.set(p.normal.x, p.normal.y, p.normal.z, p.d);
-    this.onPlaneChange(p);
-  }
-
-  enablePlane(on: boolean) {
-    this.planeObj.visible = on;
-    this.gizmo.getHelper().visible = on;
-    if (on) this.gizmo.attach(this.planeObj);
-    else this.gizmo.detach();
-    shared.uResectOn.value = on ? 1 : 0;
-  }
-
-  setGizmoMode(mode: "translate" | "rotate") {
-    this.gizmo.setMode(mode);
-    // translate along the normal only; rotate freely
-    if (mode === "translate") {
-      this.gizmo.showX = false;
-      this.gizmo.showY = false;
-      this.gizmo.showZ = true;
-      this.gizmo.setSpace("local");
-    } else {
-      this.gizmo.showX = this.gizmo.showY = this.gizmo.showZ = true;
-      this.gizmo.setSpace("local");
+    const piece = new THREE.Group();
+    const pieceGeo = this.geometry(resected);
+    const pivot = pieceGeo.boundingBox!.getCenter(new THREE.Vector3());
+    const pieceMat = liverMaterial(color, undefined, true);
+    pieceMat.uniforms.uClipByPlane.value = 0;
+    pieceMat.uniforms.uForceSide.value = 1;
+    const pieceMesh = new THREE.Mesh(pieceGeo, pieceMat);
+    pieceMesh.renderOrder = 3;
+    pieceMesh.position.copy(pivot).negate();
+    piece.add(pieceMesh);
+    for (const id of carry) {
+      const it = this.items.find((i) => i.s.id === id);
+      if (!it) continue;
+      const m = new THREE.Mesh(it.mesh.geometry, solidMaterial({ color: it.s.color ?? "#FACC15", pulse: true }));
+      m.position.copy(pivot).negate();
+      piece.add(m);
     }
+    piece.position.copy(pivot);
+    this.root.add(remMesh, piece);
+    this.committed = [remMesh, piece];
+    // removed structures on the cut side disappear from the remnant scene
+    shared.uHideResected.value = 1;
+
+    const t0 = performance.now();
+    const dir = lift.clone().normalize();
+    const axis = new THREE.Vector3(0, 0, 1);
+    this.anims.push((now) => {
+      if (!piece.parent) return false;
+      const t = (now - t0) / 1000;
+      const k = ease(Math.min(1, t / 1.0));
+      piece.position.copy(pivot).addScaledVector(dir, 70 * k);
+      piece.setRotationFromAxisAngle(axis, Math.max(0, t - 0.6) * 0.25);
+      return true;
+    });
   }
 
-  nudgePlane(mm: number) {
-    const n = new THREE.Vector3(0, 0, 1).applyQuaternion(this.planeObj.quaternion);
-    this.planeObj.position.addScaledVector(n, mm);
-    this.emitPlane();
+  clearCommitted() {
+    for (const o of this.committed) {
+      o.removeFromParent();
+      o.traverse((x) => {
+        if (x instanceof THREE.Mesh) (x.material as THREE.Material).dispose();
+      });
+    }
+    this.committed = [];
+    const liver = this.items.find((i) => i.s.role === "target");
+    if (liver) this.applyLayer(liver.layer);
   }
 
   // ---- picking ---------------------------------------------------------------
@@ -369,7 +372,7 @@ export class Viewer {
     shared.uTime.value = (now - this.t0) / 1000;
     this.anims = this.anims.filter((a) => a(now));
     this.controls.update();
-    if (this.pointerDirty && now - this.lastPick > 90 && !this.gizmo.dragging) {
+    if (this.pointerDirty && now - this.lastPick > 90 && !this.cut.dragging) {
       this.pointerDirty = false;
       this.lastPick = now;
       const hit = this.pick();

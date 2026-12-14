@@ -5,8 +5,10 @@ export const shared = {
   uTime: { value: 0 },
   /** fragments above this RAS z are hidden (scene 1 sweep); +inf = all shown */
   uRevealZ: { value: 1e6 },
-  /** resection plane: dot(n, p) - d. xyz = n, w = d */
-  uPlane: { value: new THREE.Vector4(0, 0, 1, -1e6) },
+  /** resection surface (see resection/surface.ts): world -> local frame, grid half size, 3x3 heights */
+  uCutW2L: { value: new THREE.Matrix4() },
+  uCutS: { value: 60 },
+  uCutH: { value: [0, 0, 0, 0, 0, 0, 0, 0, 0] as number[] },
   /** +1 / -1: sign of the plane function on the resected (tumor) side */
   uResectSign: { value: 1 },
   uResectOn: { value: 0 },
@@ -15,10 +17,24 @@ export const shared = {
 
 const commonVert = /* glsl */ `
   varying vec3 vWorld;
+  varying vec3 vObj;
   varying vec3 vNormalW;
+  varying vec3 vNormalO;
   varying vec3 vViewDir;
+  #ifdef COMMITTED
+  attribute float aCutFace;
+  attribute float aRim;
+  varying float vCutFace;
+  varying float vRim;
+  #endif
   void main() {
+    #ifdef COMMITTED
+    vCutFace = aCutFace;
+    vRim = aRim;
+    #endif
     vec4 w = modelMatrix * vec4(position, 1.0);
+    vObj = position;
+    vNormalO = normal;
     vWorld = w.xyz;
     vNormalW = normalize(mat3(modelMatrix) * normal);
     vViewDir = normalize(cameraPosition - w.xyz);
@@ -29,14 +45,30 @@ const commonVert = /* glsl */ `
 const commonFrag = /* glsl */ `
   uniform float uTime;
   uniform float uRevealZ;
-  uniform vec4 uPlane;
+  uniform mat4 uCutW2L;
+  uniform float uCutS;
+  uniform float uCutH[9];
   uniform float uResectSign;
   uniform float uResectOn;
   uniform float uHideResected;
   varying vec3 vWorld;
+  varying vec3 vObj;
   varying vec3 vNormalW;
+  varying vec3 vNormalO;
   varying vec3 vViewDir;
-  float planeSide() { return (dot(uPlane.xyz, vWorld) - uPlane.w) * uResectSign; } // > 0: resected side
+  // f(p) = z_local - h(u, v): biquadratic 3x3 height grid, clamped outside the grid
+  float cutF(vec3 p) {
+    vec3 l = (uCutW2L * vec4(p, 1.0)).xyz;
+    vec2 t = clamp(l.xy / uCutS, -1.0, 1.0);
+    vec3 lu = vec3(0.5 * t.x * (t.x - 1.0), 1.0 - t.x * t.x, 0.5 * t.x * (t.x + 1.0));
+    vec3 lv = vec3(0.5 * t.y * (t.y - 1.0), 1.0 - t.y * t.y, 0.5 * t.y * (t.y + 1.0));
+    vec3 r = vec3(dot(lu, vec3(uCutH[0], uCutH[1], uCutH[2])),
+                  dot(lu, vec3(uCutH[3], uCutH[4], uCutH[5])),
+                  dot(lu, vec3(uCutH[6], uCutH[7], uCutH[8])));
+    return l.z - dot(lv, r);
+  }
+  // object-space position: pieces lifted out after a committed cut keep their colouring
+  float planeSide() { return cutF(vObj) * uResectSign; } // > 0: resected side
   void revealAndClip(float clipByPlane) {
     if (vWorld.z > uRevealZ) discard;
     if (clipByPlane > 0.5 && uResectOn > 0.5 && uHideResected > 0.5 && planeSide() > 0.0) discard;
@@ -167,7 +199,7 @@ export interface TerritoryTextures {
  * the resected side crimson, the remnant teal and, using the territory volumes,
  * the devascularised / congested remnant purple with moving stripes (F3).
  */
-export function liverMaterial(color: string, terr?: TerritoryTextures): THREE.ShaderMaterial {
+export function liverMaterial(color: string, terr?: TerritoryTextures, committed = false): THREE.ShaderMaterial {
   const dummy3 = new THREE.Data3DTexture(new Uint8Array(1), 1, 1, 1);
   dummy3.format = THREE.RedFormat;
   dummy3.needsUpdate = true;
@@ -175,12 +207,16 @@ export function liverMaterial(color: string, terr?: TerritoryTextures): THREE.Sh
   dummy2.needsUpdate = true;
   return new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
+    defines: committed ? { COMMITTED: 1 } : {},
     uniforms: {
       ...shared,
       uColor: { value: new THREE.Color(color) },
       uOpacity: { value: 1 },
       uHighlight: { value: 0 },
       uHasTerr: { value: terr ? 1 : 0 },
+      uClipByPlane: { value: 1 },
+      /** 0: colour by the cut surface; +1 / -1: whole mesh is the removed / kept piece */
+      uForceSide: { value: 0 },
       uTerrP: { value: terr?.portal ?? dummy3 },
       uTerrH: { value: terr?.hepatic ?? dummy3 },
       uLostP: { value: terr?.lostPortal ?? dummy2 },
@@ -195,11 +231,17 @@ export function liverMaterial(color: string, terr?: TerritoryTextures): THREE.Sh
       uniform float uOpacity;
       uniform float uHighlight;
       uniform float uHasTerr;
+      uniform float uClipByPlane;
+      uniform float uForceSide;
       uniform sampler3D uTerrP;
       uniform sampler3D uTerrH;
       uniform sampler2D uLostP;
       uniform sampler2D uLostH;
       uniform mat4 uWorldToTex;
+      #ifdef COMMITTED
+      varying float vCutFace;
+      varying float vRim;
+      #endif
       float lost(sampler3D terr, sampler2D flags, vec3 p) {
         vec3 t = (uWorldToTex * vec4(p, 1.0)).xyz;
         if (any(lessThan(t, vec3(0.0))) || any(greaterThan(t, vec3(1.0)))) return 0.0;
@@ -208,7 +250,7 @@ export function liverMaterial(color: string, terr?: TerritoryTextures): THREE.Sh
         return texture(flags, vec2((id + 0.5) / 256.0, 0.5)).r;
       }
       void main() {
-        revealAndClip(1.0);
+        revealAndClip(uClipByPlane);
         vec3 n = normalize(vNormalW);
         float ndv = abs(dot(n, vViewDir));
         float f = pow(1.0 - ndv, 2.2);
@@ -216,12 +258,12 @@ export function liverMaterial(color: string, terr?: TerritoryTextures): THREE.Sh
         float body = 0.10;
         vec3 c;
         if (uResectOn > 0.5) {
-          float side = planeSide();
+          float side = uForceSide != 0.0 ? uForceSide : planeSide();
           vec3 tint = side > 0.0 ? vec3(0.96, 0.25, 0.37) : vec3(0.37, 0.92, 0.83);
           base = mix(uColor, tint, 0.75);
           body = side > 0.0 ? 0.22 : 0.08;
           if (side <= 0.0 && uHasTerr > 0.5) {
-            vec3 q = vWorld - n * 1.5; // sample just inside the surface
+            vec3 q = vObj - normalize(vNormalO) * 1.5; // sample just inside the surface
             float lp = lost(uTerrP, uLostP, q);
             float lh = lost(uTerrH, uLostH, q);
             float l = max(lp, lh);
@@ -231,10 +273,17 @@ export function liverMaterial(color: string, terr?: TerritoryTextures): THREE.Sh
               body = 0.35;
             }
           }
-          // glowing cut line where the plane meets the surface
-          float d = abs(dot(uPlane.xyz, vWorld) - uPlane.w);
+          // glowing line where the cut meets the liver surface. Faces lying in the
+          // cut (after a committed boolean) are parallel to it and do not glow.
+          #ifdef COMMITTED
+          // exact cut faces from the mesh boolean: dim tissue, glowing rim
+          c = base * (f * 1.1 + mix(body, 0.05, vCutFace));
+          c += vec3(0.13, 0.83, 0.93) * smoothstep(0.2, 1.0, vRim) * 1.6;
+          #else
+          float d = abs(cutF(vObj));
           c = base * (f * 1.1 + body);
           c += vec3(0.13, 0.83, 0.93) * smoothstep(1.2, 0.0, d) * 1.5;
+          #endif
         } else {
           c = base * (f * 1.2 + body);
         }
