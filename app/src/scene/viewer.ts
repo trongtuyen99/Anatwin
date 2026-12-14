@@ -63,6 +63,8 @@ export class Viewer {
   private ghost?: THREE.Mesh;
   private terr?: TerritoryTextures;
   private committed: THREE.Object3D[] = [];
+  private spin = { az: 0, el: 0 }; // rad/s inertia from hand rotation
+  private lastFrame = performance.now();
   private fpsFrames = 0;
   private fpsT0 = performance.now();
   fps = 0;
@@ -351,6 +353,33 @@ export class Viewer {
     if (liver) this.applyLayer(liver.layer);
   }
 
+  // ---- programmatic camera control (hand gestures) ------------------------------
+  /** Orbit the camera around the target: azimuth about world Z, elevation about the view's right axis. */
+  orbitBy(dAz: number, dEl: number) {
+    const t = this.controls.target;
+    const off = this.camera.position.clone().sub(t);
+    off.applyAxisAngle(new THREE.Vector3(0, 0, 1), dAz);
+    const right = new THREE.Vector3().crossVectors(off, this.camera.up).normalize();
+    const el = Math.asin(THREE.MathUtils.clamp(off.z / off.length(), -1, 1));
+    const next = THREE.MathUtils.clamp(el + dEl, -1.45, 1.45);
+    off.applyAxisAngle(right, next - el);
+    this.camera.position.copy(t).add(off);
+    this.camera.lookAt(t);
+  }
+
+  /** factor > 1 moves closer. */
+  zoomBy(factor: number) {
+    const t = this.controls.target;
+    const off = this.camera.position.clone().sub(t);
+    const len = THREE.MathUtils.clamp(off.length() / factor, 80, 3000);
+    this.camera.position.copy(t).add(off.setLength(len));
+  }
+
+  setSpin(az: number, el: number) {
+    this.spin.az = az;
+    this.spin.el = el;
+  }
+
   // ---- picking ---------------------------------------------------------------
   private pick(): Item | null {
     this.raycaster.setFromCamera(this.pointer, this.camera);
@@ -371,6 +400,14 @@ export class Viewer {
     const now = performance.now();
     shared.uTime.value = (now - this.t0) / 1000;
     this.anims = this.anims.filter((a) => a(now));
+    const dt = Math.min((now - this.lastFrame) / 1000, 0.1);
+    this.lastFrame = now;
+    if (Math.abs(this.spin.az) + Math.abs(this.spin.el) > 0.01) {
+      this.orbitBy(this.spin.az * dt, this.spin.el * dt);
+      const k = Math.exp(-dt * 3);
+      this.spin.az *= k;
+      this.spin.el *= k;
+    }
     this.controls.update();
     if (this.pointerDirty && now - this.lastPick > 90 && !this.cut.dragging) {
       this.pointerDirty = false;

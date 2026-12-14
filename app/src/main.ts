@@ -5,6 +5,7 @@ import type { Structure } from "./pkg/types";
 import { preloadBoolean, splitLiver } from "./resection/boolean";
 import { ResectionModel, territoryTexture, type ResectionState } from "./resection/resection";
 import { cloneCut, evaluator, normalOf, type CutSurface } from "./resection/surface";
+import { HandControl } from "./gesture/handControl";
 import { shared, type TerritoryTextures } from "./scene/materials";
 import { LAYERS, Viewer, type LayerId } from "./scene/viewer";
 import { countUp, fmt, h } from "./ui/dom";
@@ -27,6 +28,7 @@ const toast = h("div.toast", { hidden: true });
 app.append(stage, topbar, left, right, info, toast);
 
 const viewer = new Viewer(stage);
+const handControl = new HandControl(viewer, app);
 let current: { c: LoadedCase; resection?: ResectionModel } | null = null;
 let selected: Structure | null = null;
 
@@ -156,6 +158,7 @@ function buildLayerPanel() {
   for (const p of PRESETS) row.append(h("button", { onclick: () => applyPreset(p.id) }, p.label));
   row.append(h("button", { onclick: () => viewer.resetCamera() }, "Reset camera"));
   left.append(row, h("div.hint", {}, "Drag: rotate · Right-drag: pan · Wheel: zoom · Click: select"));
+  left.append(handControl.panel);
   const attr = current?.c.manifest.attribution;
   if (attr) left.append(h("div.attrib", {}, `Data: ${attr.dataset ?? ""}${attr.doi ? ` · doi:${attr.doi}` : ""}`));
 }
@@ -430,4 +433,4 @@ const q = new URLSearchParams(location.search).get("case");
 if (q) open(urlSource(q));
 
 // dev-only handle for automated UI checks
-if (import.meta.env.DEV) (window as unknown as { anatwin: unknown }).anatwin = { viewer };
+if (import.meta.env.DEV) (window as unknown as { anatwin: unknown }).anatwin = { viewer, handControl };

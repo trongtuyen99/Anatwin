@@ -8,20 +8,40 @@ const HERE = import.meta.dirname;
 const CASES_DIR = resolve(HERE, "../cases");
 const BUNDLED_CASES = ["crlm-ct-1001"];
 
+// MediaPipe tasks-vision WASM, served from node_modules so the demo needs no CDN.
+const MEDIAPIPE_WASM = resolve(HERE, "node_modules/@mediapipe/tasks-vision/wasm");
+
+function serveDir(prefix: string, dir: string): Plugin["configureServer"] {
+  return (server) => {
+    server.middlewares.use(prefix, (req, res, next) => {
+      const rel = normalize(decodeURIComponent((req.url ?? "/").split("?")[0]));
+      const file = join(dir, rel);
+      if (!file.startsWith(dir) || !existsSync(file) || !statSync(file).isFile()) return next();
+      const type = file.endsWith(".json") ? "application/json"
+        : file.endsWith(".wasm") ? "application/wasm"
+        : file.endsWith(".js") ? "text/javascript" : "application/octet-stream";
+      res.setHeader("Content-Type", type);
+      res.setHeader("Content-Length", String(statSync(file).size));
+      createReadStream(file).pipe(res);
+    });
+  };
+}
+
+function mediapipeWasm(): Plugin {
+  return {
+    name: "anatwin-mediapipe-wasm",
+    configureServer: serveDir("/mediapipe/wasm", MEDIAPIPE_WASM),
+    closeBundle() {
+      cpSync(MEDIAPIPE_WASM, resolve(HERE, "dist/mediapipe/wasm"), { recursive: true });
+    },
+  };
+}
+
 function casePackages(): Plugin {
   return {
     name: "anatwin-case-packages",
-    configureServer(server) {
-      server.middlewares.use("/cases", (req, res, next) => {
-        const rel = normalize(decodeURIComponent((req.url ?? "/").split("?")[0]));
-        const file = join(CASES_DIR, rel);
-        if (!file.startsWith(CASES_DIR) || !existsSync(file) || !statSync(file).isFile()) return next();
-        // Serve .gz bytes as-is: the app decompresses them itself.
-        res.setHeader("Content-Type", file.endsWith(".json") ? "application/json" : "application/octet-stream");
-        res.setHeader("Content-Length", String(statSync(file).size));
-        createReadStream(file).pipe(res);
-      });
-    },
+    // .gz bytes are served as-is: the app decompresses them itself
+    configureServer: serveDir("/cases", CASES_DIR),
     closeBundle() {
       for (const c of BUNDLED_CASES) {
         const src = join(CASES_DIR, c);
@@ -32,6 +52,6 @@ function casePackages(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [casePackages()],
+  plugins: [casePackages(), mediapipeWasm()],
   worker: { format: "es" },
 });

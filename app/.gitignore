@@ -1,2 +1,4 @@
 node_modules/
 dist/
+# downloaded by `npm run fetch-models`
+public/models/
