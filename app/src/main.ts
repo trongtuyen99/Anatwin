@@ -7,6 +7,8 @@ import { ResectionModel, territoryTexture, type ResectionState } from "./resecti
 import { cloneCut, evaluator, normalOf, type CutSurface } from "./resection/surface";
 import { HandControl } from "./gesture/handControl";
 import { shared, type TerritoryTextures } from "./scene/materials";
+import type { ExplodeGroup } from "./scene/explode";
+import { MprView, WINDOWS } from "./scene/mpr";
 import { LAYERS, Viewer, type LayerId } from "./scene/viewer";
 import { countUp, fmt, h } from "./ui/dom";
 
@@ -14,6 +16,10 @@ const DEMO_CASE = "cases/crlm-ct-1001/";
 
 const app = document.getElementById("app")!;
 const stage = h("div.stage");
+const view3d = h("div.view3d");
+const mprHost = h("div.mpr-host", { hidden: true });
+const mprStatus = h("div.mpr-status.mono");
+stage.append(mprHost, view3d, mprStatus);
 const topbar = h("header.topbar",
   {},
   h("div.brand", {}, "ANATWIN"),
@@ -27,7 +33,11 @@ const info = h("div.info.glass", { hidden: true });
 const toast = h("div.toast", { hidden: true });
 app.append(stage, topbar, left, right, info, toast);
 
-const viewer = new Viewer(stage);
+const viewer = new Viewer(view3d);
+const mpr = new MprView(mprHost);
+let quad = false;
+/** shared between the resection panel and the explode panel (F3 is locked while exploded) */
+const resectionState = { active: false, stop: () => {} };
 const handControl = new HandControl(viewer, app);
 let current: { c: LoadedCase; resection?: ResectionModel } | null = null;
 let selected: Structure | null = null;
@@ -119,8 +129,12 @@ function setup(c: LoadedCase) {
       lostPortal: resection.textureFor("portal_vein")!, lostHepatic: resection.textureFor("hepatic_veins")!,
     };
   }
+  if (quad) setQuad(false);
   viewer.build(m.structures, c.meshes, terr);
   viewer.setGhost(c.remnantMesh);
+  viewer.setupExplode(m.thresholds.resectionMargin_mm);
+  tumorDistCache.clear();
+  explodeSlider.value = "0";
   current = { c, resection };
   buildLayerPanel();
   buildRightPanel(c, resection);
@@ -138,6 +152,92 @@ const PRESETS: { id: string; label: string; layers: Partial<Record<LayerId, numb
 ];
 
 const layerInputs = new Map<LayerId, { cb: HTMLInputElement; slider: HTMLInputElement }>();
+
+// ---------------------------------------------------------------------------
+// F7: exploded view
+// ---------------------------------------------------------------------------
+const explodeGroup = h("select", { onchange: () => setExplode(Number(explodeSlider.value) / 100) },
+  ...([["all", "Everything"], ["bone", "Bones only"], ["context_organ", "Organs only"], ["vessels", "Vessels only"]] as const)
+    .map(([v, label]) => h("option", { value: v }, label)));
+const explodeSlider = h("input", {
+  type: "range", min: 0, max: 100, step: 1, value: "0",
+  oninput: () => setExplode(Number(explodeSlider.value) / 100),
+});
+const explodePanel = h("div.explode-panel", {},
+  h("h3", {}, "Explode"),
+  h("label.layer", {}, h("span", {}), h("span", {}, "Separation"), explodeSlider),
+  h("div.buttons", {},
+    h("button", { onclick: () => setExplode(1) }, "Explode (X)"),
+    h("button", { onclick: () => setExplode(0) }, "Assemble"),
+    explodeGroup),
+  h("div.hint", {}, "When exploded, click a piece to isolate it · Esc: back"),
+);
+
+function setExplode(level: number) {
+  if (level > 0 && resectionState.active) {
+    showToast("Resection is locked to true positions. Stop the resection to explode the model.");
+    explodeSlider.value = "0";
+    return;
+  }
+  if (level > 0 && quad) void setQuad(false);
+  explodeSlider.value = String(Math.round(level * 100));
+  viewer.explode(level, explodeGroup.value as ExplodeGroup);
+}
+
+// ---------------------------------------------------------------------------
+// F2: 4-view layout with NiiVue slices, shared cursor
+// ---------------------------------------------------------------------------
+const labelSlider = h("input", {
+  type: "range", min: 0, max: 1, step: 0.05, value: "0.4",
+  oninput: () => mpr.setLabelOpacity(Number(labelSlider.value)),
+});
+const slicePanel = h("div.slice-panel", { hidden: true },
+  h("h3", {}, "Slices"),
+  h("div.buttons", {}, ...WINDOWS.map((w) => h("button", { onclick: () => mpr.setWindow(w.range) }, w.label))),
+  h("label.layer", {}, h("span", {}), h("span", {}, "Label overlay"), labelSlider),
+  h("div.hint", {}, "Click: move cursor · Shift+drag: measure · Right-drag: window/level · Middle-drag: pan"),
+);
+
+async function setQuad(on: boolean) {
+  on = on && !!current;
+  if (on && viewer.exploding) {
+    showToast("Slices need the assembled model. Assemble it first (X).");
+    return;
+  }
+  const apply = (v: boolean) => {
+    quad = v;
+    app.classList.toggle("quad", v);
+    mprHost.hidden = !v;
+    slicePanel.hidden = !v;
+    const btn = document.getElementById("quad-btn");
+    if (btn) btn.textContent = v ? "3D only (M)" : "4 views (M)";
+    viewer.setMarker(null);
+  };
+  // the canvas must be laid out before NiiVue creates its WebGL context
+  apply(on);
+  if (!on) return;
+  mprStatus.textContent = "Loading CT…";
+  try {
+    await mpr.load(current!.c);
+    mprStatus.textContent = "";
+    syncCut();
+  } catch (err) {
+    mprStatus.textContent = "";
+    apply(false);
+    showToast(`Could not load the CT: ${(err as Error).message}`, true);
+  }
+}
+
+/** Send the current cut sheet to the slices while resecting. */
+function syncCut() {
+  if (!quad) return;
+  mpr.setCut(viewer.cut.visible ? viewer.cut.sheetWorld() : null);
+}
+
+mpr.onLocation = (mm, text) => {
+  viewer.setMarker(mm);
+  mprStatus.textContent = text;
+};
 
 function buildLayerPanel() {
   left.replaceChildren(h("h3", {}, "Layers"));
@@ -157,8 +257,9 @@ function buildLayerPanel() {
   const row = h("div.buttons");
   for (const p of PRESETS) row.append(h("button", { onclick: () => applyPreset(p.id) }, p.label));
   row.append(h("button", { onclick: () => viewer.resetCamera() }, "Reset camera"));
+  row.append(h("button", { onclick: () => void setQuad(!quad), id: "quad-btn" }, quad ? "3D only (M)" : "4 views (M)"));
   left.append(row, h("div.hint", {}, "Drag: rotate · Right-drag: pan · Wheel: zoom · Click: select"));
-  left.append(handControl.panel);
+  left.append(explodePanel, slicePanel, handControl.panel);
   const attr = current?.c.manifest.attribution;
   if (attr) left.append(h("div.attrib", {}, `Data: ${attr.dataset ?? ""}${attr.doi ? ` · doi:${attr.doi}` : ""}`));
 }
@@ -298,8 +399,13 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
     console.info(`cut suggestion (${curvedCb.checked ? "curved" : "flat"}) in ${(performance.now() - t0).toFixed(0)} ms`);
   }
   function toggle() {
+    if (!active && viewer.exploding) {
+      showToast("Assemble the model first (X): distances are only true in place.");
+      return;
+    }
     if (committed) uncommit();
     active = !active;
+    resectionState.active = active;
     startBtn.textContent = active ? "Stop resection" : "Start resection";
     body.hidden = !active;
     viewer.cut.setEnabled(active);
@@ -312,6 +418,9 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
       hideCb.checked = false;
     }
   }
+  resectionState.stop = () => {
+    if (active) toggle();
+  };
   function setMode(mode: "translate" | "rotate") {
     viewer.cut.setMode(mode);
     moveBtn.classList.toggle("on", mode === "translate");
@@ -357,6 +466,7 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
   }
 
   viewer.cut.onChange = (cut) => {
+    syncCut();
     if (!active) return;
     shared.uResectSign.value = resection!.resectSign(cut);
     void resection!.update(cut);
@@ -390,8 +500,13 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
 
   window.onkeydown = (e) => {
     if ((e.target as HTMLElement).tagName === "INPUT") return;
-    if (e.key === "Escape") select(null);
+    if (e.key === "Escape") {
+      select(null);
+      viewer.isolate(null);
+    }
+    if (e.key === "x") setExplode(viewer.exploding && Number(explodeSlider.value) > 0 ? 0 : 1);
     if (e.key === "r" && !e.ctrlKey) viewer.resetCamera();
+    if (e.key === "m") void setQuad(!quad);
     if (!active || committed) return;
     if (e.key === "t") setMode("translate");
     if (e.key === "e") setMode("rotate");
@@ -408,9 +523,37 @@ function describe(s: Structure) {
   if (s.plainName) parts.push(h("div.info-plain", {}, s.plainName.en));
   const meta: string[] = [];
   if (s.volume_ml != null) meta.push(`${fmt(s.volume_ml, s.volume_ml < 10 ? 1 : 0)} ml`);
+  const d = distanceToTumor(s);
+  if (d != null) meta.push(`${fmt(d, 1)} mm to tumor`);
   if (s.source) meta.push(s.source);
   if (meta.length) parts.push(h("div.info-meta.mono", {}, meta.join(" · ")));
   return parts;
+}
+
+const tumorDistCache = new Map<string, number | null>();
+
+/** Closest distance between a structure's surface and any tumor surface (true positions). */
+function distanceToTumor(s: Structure): number | null {
+  if (!current || s.group === "tumor" || s.group === "skin") return null;
+  if (tumorDistCache.has(s.id)) return tumorDistCache.get(s.id)!;
+  const meshes = current.c.meshes;
+  const a = meshes.get(s.id)?.positions;
+  const tumorPts = current.c.manifest.structures.filter((t) => t.group === "tumor").map((t) => meshes.get(t.id)?.positions).filter((x): x is Float32Array => !!x);
+  if (!a || !tumorPts.length) return null;
+  const strideA = Math.max(1, Math.floor(a.length / 3 / 4000));
+  let best = Infinity;
+  for (const b of tumorPts) {
+    const strideB = Math.max(1, Math.floor(b.length / 3 / 600));
+    for (let i = 0; i < a.length; i += 3 * strideA)
+      for (let j = 0; j < b.length; j += 3 * strideB) {
+        const dx = a[i] - b[j], dy = a[i + 1] - b[j + 1], dz = a[i + 2] - b[j + 2];
+        const d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < best) best = d2;
+      }
+  }
+  const d = Math.sqrt(best);
+  tumorDistCache.set(s.id, d);
+  return d;
 }
 
 function select(s: Structure | null) {
@@ -420,7 +563,19 @@ function select(s: Structure | null) {
   if (s) info.replaceChildren(...describe(s), h("div.buttons", {}, h("button", { onclick: () => viewer.focus([s.id]) }, "Focus")));
 }
 
-viewer.onSelect = select;
+viewer.onSelect = (s, point) => {
+  select(s);
+  // F7: while exploded, a click isolates the piece
+  if (viewer.exploding) viewer.isolate(s?.id ?? null);
+  // jump the slices to the clicked point (or the structure centre)
+  if (quad && s) {
+    const p = point ?? (s.centroid ? new THREE.Vector3(...s.centroid) : null);
+    if (p) {
+      mpr.goTo([p.x, p.y, p.z]);
+      viewer.setMarker([p.x, p.y, p.z]);
+    }
+  }
+};
 viewer.onHover = (s) => {
   viewer.renderer.domElement.style.cursor = s ? "pointer" : "";
   if (selected) return;

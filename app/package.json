@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@mediapipe/tasks-vision": "^1.4.0",
+    "@niivue/niivue": "^0.69.0",
     "manifold-3d": "^4.0.0",
     "three": "^0.187.0"
   },

@@ -128,6 +128,24 @@ export class CutWidget {
     return { origin: this.frame.position.clone(), quat: this.frame.quaternion.clone(), S: this.S, h: [...this.h] };
   }
 
+  /** The visible cut sheet as a world-space triangle mesh (for the 2D slices). */
+  sheetWorld(): { positions: Float32Array; indices: Uint32Array } {
+    this.frame.updateMatrixWorld();
+    const geo = this.sheet.geometry;
+    const pos = geo.getAttribute("position") as THREE.BufferAttribute;
+    const out = new Float32Array(pos.count * 3);
+    const v = new THREE.Vector3();
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(this.frame.matrixWorld);
+      out.set([v.x, v.y, v.z], 3 * i);
+    }
+    return { positions: out, indices: new Uint32Array(geo.index!.array) };
+  }
+
+  get visible() {
+    return this.frame.visible;
+  }
+
   private emit() {
     this.frame.updateMatrixWorld();
     this.deformSheet();

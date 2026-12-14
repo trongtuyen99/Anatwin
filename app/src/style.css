@@ -92,3 +92,16 @@ button.primary { border-color: var(--cyan); color: var(--cyan); box-shadow: 0 0 
 .cam-preview video { display: block; width: 100%; transform: scaleX(-1); }
 .hand-panel { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px; }
 .metrics { white-space: pre-line; color: var(--dim); font-size: 11px; margin-top: 6px; }
+
+/* F2: 4-view layout. The 3D view takes the top-right quadrant, NiiVue draws the other three. */
+.view3d { position: absolute; inset: 0; }
+.mpr-host { position: absolute; inset: 0; }
+.mpr-canvas { display: block; width: 100%; height: 100%; }
+.mpr-status { position: absolute; left: 8px; bottom: 6px; font-size: 11px; color: var(--dim); pointer-events: none; z-index: 2; }
+.quad .stage { top: 44px; left: 296px; right: 324px; bottom: 0; }
+.quad .view3d { left: 50%; top: 0; width: 50%; height: 50%; border-left: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.quad .info { left: calc(296px + (100% - 620px) * 0.75); bottom: auto; top: calc(44px + (100% - 44px) * 0.5 - 90px); }
+.slice-panel { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px; }
+.explode-panel { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 6px; }
+select { font: inherit; color: var(--text); background: rgba(255, 255, 255, 0.06); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+select option { background: #0b1015; }

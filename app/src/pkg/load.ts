@@ -60,6 +60,8 @@ export async function dropSource(items: DataTransferItemList): Promise<PackageSo
 
 export interface LoadedCase {
   manifest: Manifest;
+  /** for files loaded on demand (e.g. the CT for MPR) */
+  source: PackageSource;
   meshes: Map<string, MeshData>;
   remnantMesh?: MeshData;
   graphs: Map<string, VesselGraph>;
@@ -106,7 +108,7 @@ export async function loadCase(src: PackageSource, onProgress: Progress): Promis
   const ok = (p?: string) => !!p && !missing.has(p);
 
   const tasks: { what: string; run: () => Promise<void> }[] = [];
-  const out: LoadedCase = { manifest, meshes: new Map(), graphs: new Map(), territories: {}, warnings };
+  const out: LoadedCase = { manifest, source: src, meshes: new Map(), graphs: new Map(), territories: {}, warnings };
 
   const mesh = async (p: string) => parseMZ3(await maybeGunzip(await src.read(p)));
   const nifti = async (p: string) => parseNifti(await maybeGunzip(await src.read(p)));

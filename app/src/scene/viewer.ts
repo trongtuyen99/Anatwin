@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { MeshData, Structure } from "../pkg/types";
 import { CutWidget } from "./cutWidget";
+import { Exploder, type ExplodeGroup } from "./explode";
 import { glassMaterial, liverMaterial, shared, solidMaterial, type TerritoryTextures } from "./materials";
 
 export type LayerId =
@@ -39,6 +40,7 @@ interface Item {
   layer: LayerId;
   glass: boolean;
   baseOpaque: boolean;
+  fade: number;
 }
 
 const ease = (t: number) => 1 - Math.pow(1 - t, 3);
@@ -60,6 +62,8 @@ export class Viewer {
   private pointerDirty = false;
   private bounds = new THREE.Box3();
   readonly cut: CutWidget;
+  private exploder: Exploder;
+  private isolated: string | null = null;
   private ghost?: THREE.Mesh;
   private terr?: TerritoryTextures;
   private committed: THREE.Object3D[] = [];
@@ -70,7 +74,7 @@ export class Viewer {
   fps = 0;
 
   onHover: (s: Structure | null) => void = () => {};
-  onSelect: (s: Structure | null) => void = () => {};
+  onSelect: (s: Structure | null, point: THREE.Vector3 | null) => void = () => {};
 
   constructor(private container: HTMLElement) {
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
@@ -85,6 +89,8 @@ export class Viewer {
     this.scene.add(this.root);
 
     this.cut = new CutWidget(this.scene, this.camera, this.renderer.domElement, this.controls);
+    this.exploder = new Exploder(this.root);
+    this.exploder.onFadeChange = () => this.applyAllLayers();
 
     for (const l of LAYERS) this.layerState.set(l.id, { opacity: l.defaultOpacity, visible: true });
 
@@ -96,7 +102,7 @@ export class Viewer {
       if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4 || this.cut.dragging) return;
       this.setPointer(e);
       const hit = this.pick();
-      this.onSelect(hit?.s ?? null);
+      this.onSelect(hit?.s ?? null, this.lastHitPoint);
     });
     new ResizeObserver(() => this.resize()).observe(container);
     this.resize();
@@ -166,9 +172,55 @@ export class Viewer {
       mesh.renderOrder = glass ? 3 : s.group === "context_organ" ? 1 : 0;
       mesh.userData.structure = s.id;
       this.root.add(mesh);
-      this.items.push({ s, mesh, mat, layer, glass, baseOpaque: !mat.transparent });
+      this.items.push({ s, mesh, mat, layer, glass, baseOpaque: !mat.transparent, fade: 1 });
       if (s.group !== "skin") this.bounds.union(geo.boundingBox!);
     }
+    for (const l of LAYERS) this.applyLayer(l.id);
+  }
+
+  /** Prepare the exploded view (F7) once the structures are built. */
+  setupExplode(margin_mm: number) {
+    // the exploder's lines and shell live in root, which build() cleared
+    this.exploder = new Exploder(this.root);
+    this.exploder.onFadeChange = () => this.applyAllLayers();
+    const center = (id: (s: Structure) => boolean) => {
+      const it = this.items.find((i) => id(i.s));
+      return it ? it.mesh.geometry.boundingBox!.getCenter(new THREE.Vector3()) : null;
+    };
+    const liverC = center((s) => s.role === "target") ?? this.bounds.getCenter(new THREE.Vector3());
+    this.exploder.build(this.items, center((s) => s.group === "tumor"), liverC, margin_mm);
+  }
+
+  explode(level: number, group?: ExplodeGroup) {
+    if (level > 0 && !this.exploder.exploding) {
+      // stage 0: pull the camera back so the exploded model fits
+      const view = this.camera.position.clone().sub(this.controls.target);
+      const box = this.bounds.clone().expandByScalar(60);
+      this.flyTo(box, view, 700);
+    }
+    this.exploder.set(level, group);
+    if (level === 0) this.isolate(null);
+  }
+
+  get explodeLevel() {
+    return this.exploder.level;
+  }
+
+  get exploding() {
+    return this.exploder.exploding;
+  }
+
+  /** Dim every structure except one to 15 % (F7 isolate); null restores. */
+  isolate(id: string | null) {
+    this.isolated = id;
+    this.applyAllLayers();
+  }
+
+  get isolatedId() {
+    return this.isolated;
+  }
+
+  private applyAllLayers() {
     for (const l of LAYERS) this.applyLayer(l.id);
   }
 
@@ -214,10 +266,12 @@ export class Viewer {
     const st = this.layerState.get(id)!;
     for (const it of this.items) {
       if (it.layer !== id) continue;
-      it.mesh.visible = st.visible && st.opacity > 0.01;
-      it.mat.uniforms.uOpacity.value = st.opacity;
+      const iso = this.isolated && it.s.id !== this.isolated ? 0.15 : 1;
+      const opacity = st.opacity * it.fade * iso;
+      it.mesh.visible = st.visible && opacity > 0.01;
+      it.mat.uniforms.uOpacity.value = opacity;
       if (!it.glass && it.baseOpaque) {
-        const transparent = st.opacity < 0.999;
+        const transparent = opacity < 0.999;
         if (it.mat.transparent !== transparent) {
           it.mat.transparent = transparent;
           it.mat.depthWrite = !transparent;
@@ -231,7 +285,7 @@ export class Viewer {
   boxOf(ids?: string[]): THREE.Box3 {
     if (!ids) return this.bounds.clone();
     const b = new THREE.Box3();
-    for (const it of this.items) if (ids.includes(it.s.id)) b.union(it.mesh.geometry.boundingBox!);
+    for (const it of this.items) if (ids.includes(it.s.id)) b.union(it.mesh.geometry.boundingBox!.clone().applyMatrix4(it.mesh.matrix));
     return b.isEmpty() ? this.bounds.clone() : b;
   }
 
@@ -381,15 +435,42 @@ export class Viewer {
   }
 
   // ---- picking ---------------------------------------------------------------
+  private lastHitPoint: THREE.Vector3 | null = null;
+
   private pick(): Item | null {
     this.raycaster.setFromCamera(this.pointer, this.camera);
     const candidates = this.items.filter((i) => i.mesh.visible && i.s.group !== "skin" && i.mat.uniforms.uOpacity.value > 0.05);
     const hits = this.raycaster.intersectObjects(candidates.map((c) => c.mesh), false);
+    this.lastHitPoint = null;
     if (!hits.length) return null;
     const byMesh = (m: THREE.Object3D) => candidates.find((c) => c.mesh === m)!;
     // glass shells are see-through: prefer the first solid structure behind them
-    const solid = hits.find((h) => !byMesh(h.object).glass);
-    return byMesh((solid ?? hits[0]).object);
+    const hit = hits.find((h) => !byMesh(h.object).glass) ?? hits[0];
+    this.lastHitPoint = hit.point.clone();
+    return byMesh(hit.object);
+  }
+
+  // ---- shared cursor with the 2D slices (F2) ----------------------------------
+  private marker?: THREE.Group;
+
+  setMarker(p: ArrayLike<number> | null) {
+    if (!this.marker) {
+      this.marker = new THREE.Group();
+      const mat = new THREE.LineBasicMaterial({ color: 0x22d3ee, depthTest: false, transparent: true });
+      const L = 14;
+      const g = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(-L, 0, 0), new THREE.Vector3(L, 0, 0),
+        new THREE.Vector3(0, -L, 0), new THREE.Vector3(0, L, 0),
+        new THREE.Vector3(0, 0, -L), new THREE.Vector3(0, 0, L),
+      ]);
+      const lines = new THREE.LineSegments(g, mat);
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(1.6, 12, 8), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false }));
+      lines.renderOrder = dot.renderOrder = 20;
+      this.marker.add(lines, dot);
+      this.scene.add(this.marker);
+    }
+    this.marker.visible = !!p;
+    if (p) this.marker.position.set(p[0], p[1], p[2]);
   }
 
   highlight(id: string | null) {
@@ -402,6 +483,10 @@ export class Viewer {
     this.anims = this.anims.filter((a) => a(now));
     const dt = Math.min((now - this.lastFrame) / 1000, 0.1);
     this.lastFrame = now;
+    this.exploder.update(dt, shared.uTime.value);
+    // fully exploded: the whole cluster drifts round slowly
+    this.controls.autoRotate = this.exploder.level >= 1 && this.exploder.targetLevel >= 1 && !this.isolated;
+    this.controls.autoRotateSpeed = 0.4;
     if (Math.abs(this.spin.az) + Math.abs(this.spin.el) > 0.01) {
       this.orbitBy(this.spin.az * dt, this.spin.el * dt);
       const k = Math.exp(-dt * 3);
