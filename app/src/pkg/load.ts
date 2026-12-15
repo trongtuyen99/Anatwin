@@ -1,4 +1,5 @@
 import { maybeGunzip, parseMZ3, parseNifti } from "./formats";
+import type { QaItem } from "../assistant/qa";
 import type { Manifest, MeshData, Structure, VesselGraph, Volume } from "./types";
 
 /** Where package files come from: a URL (bundled demo) or a dropped folder. */
@@ -67,6 +68,7 @@ export interface LoadedCase {
   graphs: Map<string, VesselGraph>;
   anatomy?: Volume;
   territories: { portal?: Volume; hepatic?: Volume };
+  narrative: { summary: string | null; qa: QaItem[] };
   warnings: string[];
 }
 
@@ -108,7 +110,7 @@ export async function loadCase(src: PackageSource, onProgress: Progress): Promis
   const ok = (p?: string) => !!p && !missing.has(p);
 
   const tasks: { what: string; run: () => Promise<void> }[] = [];
-  const out: LoadedCase = { manifest, source: src, meshes: new Map(), graphs: new Map(), territories: {}, warnings };
+  const out: LoadedCase = { manifest, source: src, meshes: new Map(), graphs: new Map(), territories: {}, narrative: { summary: null, qa: [] }, warnings };
 
   const mesh = async (p: string) => parseMZ3(await maybeGunzip(await src.read(p)));
   const nifti = async (p: string) => parseNifti(await maybeGunzip(await src.read(p)));
@@ -130,6 +132,15 @@ export async function loadCase(src: PackageSource, onProgress: Progress): Promis
     const p = manifest.labels?.territories?.[key];
     if (ok(p)) tasks.push({ what: p!, run: async () => void (out.territories[key] = await nifti(p!)) });
   }
+
+  const summary = manifest.narrative?.summary?.en;
+  if (summary) tasks.push({ what: summary, run: async () => {
+    if (await src.has(summary)) out.narrative.summary = text.decode(await src.read(summary));
+  } });
+  const qa = manifest.narrative?.qa;
+  if (qa) tasks.push({ what: qa, run: async () => {
+    if (await src.has(qa)) out.narrative.qa = JSON.parse(text.decode(await src.read(qa)));
+  } });
 
   let done = 0;
   onProgress(0, tasks.length, "manifest.json");

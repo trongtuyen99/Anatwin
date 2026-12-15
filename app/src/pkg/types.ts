@@ -74,6 +74,8 @@ export interface Manifest {
     zone_mm?: Vec3;
   }[];
   attribution?: { dataset?: string; doi?: string; segmentationModel?: string };
+  /** F9: case summary and prepared Q&A (paths inside the package) */
+  narrative?: { summary?: { en?: string; vi?: string }; qa?: string; generatedBy?: string };
 }
 
 export interface VesselGraph {

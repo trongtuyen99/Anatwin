@@ -5,7 +5,12 @@ import type { Structure } from "./pkg/types";
 import { preloadBoolean, splitLiver } from "./resection/boolean";
 import { ResectionModel, territoryTexture, type ResectionState } from "./resection/resection";
 import { cloneCut, evaluator, normalOf, type CutSurface } from "./resection/surface";
-import { needleCard } from "./ablation/needlePanel";
+import { needleCard, type NeedleState } from "./ablation/needlePanel";
+import { Assistant } from "./assistant/assistant";
+import type { AppActions, LayerKey, ViewName } from "./assistant/commands";
+import { systemInstruction } from "./assistant/context";
+import { minVertexDistance } from "./assistant/distance";
+import { VoiceBar } from "./assistant/voiceUi";
 import { HandControl } from "./gesture/handControl";
 import { shared, type TerritoryTextures } from "./scene/materials";
 import type { ExplodeGroup } from "./scene/explode";
@@ -38,10 +43,17 @@ const viewer = new Viewer(view3d);
 const mpr = new MprView(mprHost);
 let quad = false;
 /** shared between the resection panel and the explode panel (F3 is locked while exploded) */
-const resectionState = { active: false, stop: () => {} };
-let needleState = { active: false, stop: () => {} };
+const resectionState = {
+  active: false,
+  stop: () => {},
+  start: () => {},
+  showPlan: (_on: boolean) => {},
+  last: null as ResectionState | null,
+};
+let needleState: NeedleState = { active: false, stop: () => {}, start: async () => {}, report: () => null };
 let syncNeedle = () => {};
 const handControl = new HandControl(viewer, app);
+const voiceBar = new VoiceBar(app);
 let current: { c: LoadedCase; resection?: ResectionModel } | null = null;
 let selected: Structure | null = null;
 
@@ -164,6 +176,11 @@ function setup(c: LoadedCase) {
   right.append(nc.card);
   needleState = nc.state;
   syncNeedle = () => void nc.sync();
+
+  // F9 / F12: assistant (typed text and voice) on the same command layer
+  const actions = appActions(c);
+  const system = (voice: boolean) => systemInstruction(m, c.narrative.summary, c.narrative.qa, voice);
+  void voiceBar.bind(actions, new Assistant(actions, c.narrative.qa, () => system(false)), () => system(true));
   viewer.resetCamera(0);
   viewer.reveal(4000);
 }
@@ -199,20 +216,20 @@ const explodePanel = h("div.explode-panel", {},
   h("div.hint", {}, "When exploded, click a piece to isolate it · Esc: back"),
 );
 
-function setExplode(level: number) {
-  if (level > 0 && needleState.active) {
-    showToast("The needle is placed at true positions. Remove it to explode the model.");
+/** Returns an error message when exploding is not allowed right now. */
+function setExplode(level: number, group?: ExplodeGroup): string | null {
+  const refuse = (msg: string) => {
+    showToast(msg);
     explodeSlider.value = "0";
-    return;
-  }
-  if (level > 0 && resectionState.active) {
-    showToast("Resection is locked to true positions. Stop the resection to explode the model.");
-    explodeSlider.value = "0";
-    return;
-  }
+    return msg;
+  };
+  if (level > 0 && needleState.active) return refuse("The needle is placed at true positions. Remove it to explode the model.");
+  if (level > 0 && resectionState.active) return refuse("Resection is locked to true positions. Stop the resection to explode the model.");
+  if (group) explodeGroup.value = group;
   if (level > 0 && quad) void setQuad(false);
   explodeSlider.value = String(Math.round(level * 100));
   viewer.explode(level, explodeGroup.value as ExplodeGroup);
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -455,6 +472,13 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
       hideCb.checked = false;
     }
   }
+  resectionState.start = () => {
+    if (!active) toggle();
+  };
+  resectionState.showPlan = (on: boolean) => {
+    planCb.checked = on;
+    viewer.showGhost(on);
+  };
   resectionState.stop = () => {
     if (active) toggle();
   };
@@ -510,6 +534,7 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
   };
 
   resection.onResult = (r: ResectionState) => {
+    resectionState.last = r;
     const low = r.remnantPercent < th.minRemnantPercent;
     remnant.textContent = fmt(r.remnantPercent, 1);
     remnant.parentElement!.classList.toggle("crimson", low);
@@ -549,6 +574,101 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
     if (e.key === "e") setMode("rotate");
     if (e.key === "[") viewer.cut.nudge(-2);
     if (e.key === "]") viewer.cut.nudge(2);
+  };
+}
+
+// ---------------------------------------------------------------------------
+// App actions for the assistant (F12 command layer)
+// ---------------------------------------------------------------------------
+const VIEW_DIRS: Partial<Record<ViewName, [number, number, number]>> = {
+  front: [0, 1, 0.15], back: [0, -1, 0.15], right: [1, 0, 0.1], left: [-1, 0, 0.1], top: [0, 0.25, 1], bottom: [0, 0.25, -1],
+};
+
+function appActions(c: LoadedCase): AppActions {
+  const m = c.manifest;
+  const distCache = new Map<string, number | null>();
+  const syncInput = (l: LayerKey) => {
+    const inp = layerInputs.get(l as LayerId);
+    if (!inp) return;
+    const st = viewer.layer(l as LayerId);
+    inp.cb.checked = st.visible;
+    inp.slider.value = String(st.opacity);
+  };
+  const r1 = (v: number) => Math.round(v * 10) / 10;
+  return {
+    structures: m.structures,
+    hasLayer: (l) => viewer.hasLayer(l as LayerId),
+    setLayerVisible: (l, on) => {
+      viewer.setLayerVisible(l as LayerId, on);
+      if (on && viewer.layer(l as LayerId).opacity < 0.05) {
+        viewer.setLayerOpacity(l as LayerId, LAYERS.find((x) => x.id === l)?.defaultOpacity ?? 0.6);
+      }
+      syncInput(l);
+    },
+    setLayerOpacity: (l, v) => {
+      viewer.setLayerOpacity(l as LayerId, v);
+      syncInput(l);
+    },
+    focus: (id) => viewer.focus([id]),
+    highlight: (id) => viewer.highlight(id),
+    isolate: (id) => viewer.isolate(id),
+    setView: (v) => {
+      if (v === "overview") return applyPreset("overview");
+      if (v === "liver_and_vessels") return applyPreset("liver");
+      if (v === "tumor_and_hepatic_veins") return applyPreset("tumor");
+      viewer.flyTo(viewer.boxOf(), new THREE.Vector3(...VIEW_DIRS[v]!));
+    },
+    setLayout: (four) => setQuad(four),
+    explode: (level, group) => setExplode(level, group as ExplodeGroup),
+    startResection: async (actualPlan) => {
+      if (viewer.exploding) return "Assemble the model first: resection needs true positions.";
+      resectionState.start();
+      if (actualPlan) {
+        if (!viewer.hasGhost) return "This case has no actual surgical plan.";
+        resectionState.showPlan(true);
+      }
+      return null;
+    },
+    stopResection: () => resectionState.stop(),
+    remnantReport: () => {
+      const met = m.metrics ?? {};
+      const plan = met.plannedRemnant;
+      const cur = resectionState.active ? resectionState.last : null;
+      return {
+        liver_volume_ml: met.liver_volume_ml,
+        actual_plan: plan ? { kept_ml: plan.volume_ml, remnant_percent: plan.percent, removed_ml: plan.resected_ml } : null,
+        current_cut: cur ? {
+          remnant_percent: r1(cur.remnantPercent),
+          functional_percent: cur.hasTerritories ? r1(cur.functionalPercent) : null,
+          kept_ml: Math.round(cur.remnantMl),
+          removed_ml: Math.round(cur.resectedMl),
+          margin_to_tumor_mm: cur.cutsTumor ? 0 : r1(cur.margin_mm),
+          cuts_through_tumor: cur.cutsTumor,
+          cut_branches: cur.cutBranches.filter((b) => b.radius_mm >= m.thresholds.heatSinkVesselRadius_mm).map((b) => b.name?.en ?? `${b.vessel} ${b.branchId}`),
+        } : null,
+        note: cur ? undefined : "No virtual cut is active; numbers are from the actual surgical plan.",
+      };
+    },
+    placeNeedle: async () => {
+      if (viewer.exploding) return "Assemble the model first: the needle needs true positions.";
+      await needleState.start();
+      return null;
+    },
+    removeNeedle: () => needleState.stop(),
+    needleReport: () => needleState.report(),
+    distance: (a, b) => {
+      const key = [a, b].sort().join("|");
+      if (!distCache.has(key)) {
+        const pa = c.meshes.get(a)?.positions, pb = c.meshes.get(b)?.positions;
+        distCache.set(key, pa && pb ? minVertexDistance(pa, pb) : null);
+      }
+      return distCache.get(key)!;
+    },
+    resetCamera: () => viewer.resetCamera(),
+    showPlannedRemnant: (on) => {
+      if (resectionState.active) resectionState.showPlan(on);
+      else viewer.showGhost(on);
+    },
   };
 }
 

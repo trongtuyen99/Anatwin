@@ -14,6 +14,14 @@ const ZONES: { id: string; label: string; zone: [number, number, number] }[] = [
 ];
 const TUMOR_DISTANCE_MAP = "distance/tumors.nii.gz"; // PRD 5.1
 
+export interface NeedleState {
+  active: boolean;
+  stop: () => void;
+  start: () => Promise<void>;
+  /** compact numbers for the assistant, or null without a needle */
+  report: () => Record<string, unknown> | null;
+}
+
 export interface NeedleHooks {
   viewer: Viewer;
   toast: (msg: string, error?: boolean) => void;
@@ -29,7 +37,31 @@ export function needleCard(c: LoadedCase, hooks: NeedleHooks) {
   const { viewer } = hooks;
   const m = c.manifest;
   const th = m.thresholds;
-  const state = { active: false, stop: () => {} };
+  let last: NeedleReport | null = null;
+  const state: NeedleState = {
+    active: false,
+    stop: () => {},
+    start: async () => {
+      if (!state.active) await toggle();
+    },
+    report: () => {
+      if (!state.active || !last) return null;
+      const r = last;
+      const n = viewer.needle.get();
+      return {
+        placed: true,
+        needle_length_mm: Math.round(r.length_mm),
+        zone_mm: n.zone,
+        path_clear: r.blocked.length === 0,
+        crosses: r.blocked.map((s) => s.name.en),
+        distance_to_risk_vessels_mm: Object.fromEntries(r.risks.map((x) => [x.name, x.capped ? ">= 25.5" : Math.round(x.distance_mm * 10) / 10])),
+        tumor_plus_margin_covered_percent: Math.round(r.targetCoverage * 1000) / 10,
+        tumor_covered_percent: Math.round(r.tumorCoverage * 1000) / 10,
+        heat_sink_vessels: r.heatSink.slice(0, 5).map((x) => `${x.name}${x.radius_mm != null ? ` (r ${x.radius_mm.toFixed(1)} mm)` : ""}, ${x.inside ? "inside" : "near"} the zone`),
+        nearest_structures: r.nearest.slice(0, 4).map((x) => `${x.name} ${x.crossed ? "crossed" : `${x.distance_mm.toFixed(1)} mm`}`),
+      };
+    },
+  };
   let model: AblationModel | null = null;
   let windowsFor: THREE.Vector3 | null = null;
   let clear: Uint8Array | null = null;
@@ -185,6 +217,7 @@ export function needleCard(c: LoadedCase, hooks: NeedleHooks) {
   };
 
   function render(r: NeedleReport) {
+    last = r;
     lengthV.textContent = fmt(r.length_mm, 0);
     pathTag.className = `tag ${r.blocked.length ? "crimson" : "cyan"}`;
     pathTag.textContent = r.blocked.length
