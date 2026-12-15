@@ -2,3 +2,4 @@ data/
 cases/
 .venv/
 .env
+__pycache__/
