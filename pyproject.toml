@@ -1,7 +1,7 @@
 [project]
 name = "anatwin"
 version = "0.1.0"
-description = "Add your description here"
+description = "Offline pipeline for Anatwin: turns one CT scan and its segmentations into a browser-ready 3D liver case package (meshes, vessel trees, territories, distance maps)."
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
