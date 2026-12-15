@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import type { Manifest, MeshData, Structure, VesselGraph, Volume } from "../pkg/types";
 
-/** PRD F4 table: safe >= 5 mm, close 2 to < 5 mm, danger < 2 mm or crossing. */
+/** Distance levels: safe >= 5 mm, close 2 to < 5 mm, danger < 2 mm or crossing. */
 export type Level = "cyan" | "amber" | "crimson";
 export const levelOf = (d: number): Level => (d < 2 ? "crimson" : d < 5 ? "amber" : "cyan");
 

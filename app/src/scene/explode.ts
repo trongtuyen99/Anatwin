@@ -24,7 +24,7 @@ interface Plan {
   line?: THREE.Line;
 }
 
-// default fly-out distance per group (PRD F7)
+// default fly-out distance per group
 const DIST: Partial<Record<Group, number>> = { bone: 60, context_organ: 80, liver_segment: 30, vein: 40, artery: 40 };
 const STAGE_START = [0, 0, 0.1, 0.22, 0.34, 0.46, 0.58]; // each stage starts while the previous is ~40% done
 const STAGE_LEN = 0.42;

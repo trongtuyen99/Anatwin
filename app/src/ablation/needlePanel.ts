@@ -12,7 +12,7 @@ const ZONES: { id: string; label: string; zone: [number, number, number] }[] = [
   { id: "l", label: "50 × 40 mm", zone: [50, 40, 40] },
   { id: "custom", label: "Custom", zone: [40, 30, 30] },
 ];
-const TUMOR_DISTANCE_MAP = "distance/tumors.nii.gz"; // PRD 5.1
+const TUMOR_DISTANCE_MAP = "distance/tumors.nii.gz";
 
 export interface NeedleState {
   active: boolean;

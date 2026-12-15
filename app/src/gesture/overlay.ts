@@ -9,7 +9,7 @@ const CYAN = "34, 211, 238";
 
 /**
  * 2D overlay on top of the 3D view: neon hands, pinch flashes, hold ring and
- * edge warnings (PRD F11 visual feedback). Drawn in screen space for this spike.
+ * edge warnings. Drawn in screen space for this spike.
  */
 export class HandOverlay {
   readonly canvas = document.createElement("canvas");

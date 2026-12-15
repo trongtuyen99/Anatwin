@@ -40,7 +40,7 @@ export interface LiveEvents {
 }
 
 /**
- * Push-to-talk voice session with the Gemini Live API (PRD F12).
+ * Push-to-talk voice session with the Gemini Live API.
  * Automatic voice detection is off: the app sends activityStart/activityEnd
  * while the talk key is held. Tool calls run the same commands as typed text.
  */

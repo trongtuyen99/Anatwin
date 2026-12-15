@@ -745,4 +745,4 @@ const q = new URLSearchParams(location.search).get("case");
 if (q) open(urlSource(q));
 
 // dev-only handle for automated UI checks
-if (import.meta.env.DEV) (window as unknown as { anatwin: unknown }).anatwin = { viewer, handControl };
+if (import.meta.env.DEV) (window as unknown as { anatwin: unknown }).anatwin = { viewer, handControl, mpr };

@@ -1,4 +1,4 @@
-"""Build an Anatwin Case Package (PRD section 5) from one CRLM case.
+"""Build an Anatwin Case Package (docs/case-package.md) from one CRLM case.
 
 Inputs
   --ct      CT portal-venous NIfTI (HU)
@@ -118,7 +118,7 @@ CONTEXT_ORGANS = ["gallbladder", "stomach", "kidney_r", "kidney_l", "spleen",
                   "adrenal_r", "adrenal_l", "heart", "lung_upper_l",
                   "lung_lower_l", "lung_upper_r", "lung_middle_r", "lung_lower_r"]
 
-# Triangle budgets (PRD 5.2)
+# Triangle budgets
 BUDGET_MAIN = 150_000      # liver, vessels: 50k-200k
 BUDGET_SMALL = 20_000      # bones, organs: 5k-30k
 BUDGET_BODY = 60_000
@@ -289,7 +289,7 @@ def principal_diameters(mask, affine):
 
 
 def distance_map_u8(mask, zooms):
-    """Distance outside the structure in 0.1 mm steps, capped at 25.5 mm (PRD 5.1)."""
+    """Distance outside the structure in 0.1 mm steps, capped at 25.5 mm."""
     d = ndimage.distance_transform_edt(~mask, sampling=zooms)
     return np.clip(np.rint(d * 10), 0, 255).astype(np.uint8)
 
@@ -412,7 +412,7 @@ def build_vessel_tree(mask, affine, root_score, iso=0.7, min_comp_mm=20.0,
 
 
 def tree_to_graph_json(tree: VesselTree, vessel, flow, name_vi, name_en, node_step_mm=2.0):
-    """Serialise to PRD 5.3. Branch ids start at 1 (0 = background in territories)."""
+    """Serialise to the vessel graph format (docs/case-package.md). Branch ids start at 1 (0 = background in territories)."""
     node_id = {}
     nodes = []
 

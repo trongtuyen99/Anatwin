@@ -1,6 +1,6 @@
 import { norm } from "./patterns";
 
-/** narrative/qa.json entry (PRD F9). */
+/** narrative/qa.json entry. */
 export interface QaItem {
   questions: string[];
   answer: { en: string; vi?: string } | string;

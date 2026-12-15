@@ -3,3 +3,5 @@ cases/
 .venv/
 .env
 __pycache__/
+docs/PRD.md
+media/

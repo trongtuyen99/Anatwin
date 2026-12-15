@@ -1,7 +1,7 @@
 import { OneEuro, OneEuro2 } from "./oneEuro";
 
 /**
- * Gesture state machine for the guest-level gestures of PRD F11:
+ * Gesture state machine for the guest-level gestures:
  *  G0  two fists held 1 s: Locked <-> Controlling (auto-lock after 30 s without hands)
  *  G1  one-hand pinch + drag: rotate, with inertia on release
  *  G2  two-hand pinch, change hand distance: zoom

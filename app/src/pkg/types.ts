@@ -1,4 +1,4 @@
-// Case Package contract (PRD section 5).
+// Case Package contract (docs/case-package.md).
 
 export type Vec3 = [number, number, number];
 export type I18n = { vi: string; en: string };

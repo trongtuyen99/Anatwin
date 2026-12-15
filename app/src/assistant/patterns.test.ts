@@ -18,7 +18,7 @@ const structures: Structure[] = [
 const parse = (t: string) => parseCommands(t, structures);
 
 describe("parseCommands", () => {
-  it("handles the demo sentence from the PRD", () => {
+  it("handles the demo sentence", () => {
     expect(parse("Hide the ribs and focus on the hepatic veins.")).toEqual([
       { name: "toggle_layer", args: { layer: "bone", visible: false } },
       { name: "focus_structure", args: { structure: "hepatic_veins" } },

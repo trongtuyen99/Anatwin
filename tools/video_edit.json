@@ -1,0 +1,111 @@
+[
+  {
+    "card": "Anatwin",
+    "sub": "From one CT scan to an interactive 3D liver, in the browser",
+    "dur": 3
+  },
+  {
+    "src": "media/clips/01-reveal.mp4",
+    "in": 0.3,
+    "out": 8.0,
+    "caption": "51 structures from one public CT: liver, tumor, vessels, ribs",
+    "crop": [
+      260,
+      40,
+      1400,
+      788
+    ]
+  },
+  {
+    "src": "media/user/hands.mp4",
+    "in": 0,
+    "out": 10,
+    "placeholder": "Tuyen: hand gestures",
+    "caption": "Hands: two fists to unlock, pinch to rotate and zoom"
+  },
+  {
+    "src": "media/user/voice.mp4",
+    "in": 0,
+    "out": 7,
+    "placeholder": "Tuyen: voice command",
+    "caption": "Voice: \"Hide the ribs and focus on the hepatic veins\""
+  },
+  {
+    "src": "media/clips/02-explode.mp4",
+    "in": 0.2,
+    "out": 7.5,
+    "caption": "Exploded view",
+    "crop": [
+      260,
+      40,
+      1400,
+      788
+    ]
+  },
+  {
+    "src": "media/clips/03-resection.mp4",
+    "in": 7.5,
+    "out": 12.0,
+    "caption": "Flat cut with a 10 mm margin: only 56 % of the liver left",
+    "crop": [
+      260,
+      40,
+      1400,
+      788
+    ]
+  },
+  {
+    "src": "media/clips/03-resection.mp4",
+    "in": 19.0,
+    "out": 24.0,
+    "caption": "Curved cut around the tumor: 94 % left (real surgery: 95 %)",
+    "crop": [
+      260,
+      40,
+      1400,
+      788
+    ]
+  },
+  {
+    "src": "media/clips/03-resection.mp4",
+    "in": 24.3,
+    "out": 29.6,
+    "caption": "Commit: mesh boolean, in the browser",
+    "crop": [
+      260,
+      40,
+      1400,
+      788
+    ]
+  },
+  {
+    "src": "media/clips/04-needle.mp4",
+    "in": 0.8,
+    "out": 9.2,
+    "caption": "Ablation needle: path, vessel distances, tumor coverage",
+    "crop": [
+      260,
+      40,
+      1400,
+      788
+    ]
+  },
+  {
+    "src": "media/clips/05-slices.mp4",
+    "in": 1.5,
+    "out": 8.5,
+    "caption": "Every point maps back to the CT slices"
+  },
+  {
+    "src": "media/user/ask.mp4",
+    "in": 0,
+    "out": 8,
+    "placeholder": "Tuyen: \"How much of my liver will be left?\"",
+    "caption": "Ask in plain English, the answer is spoken"
+  },
+  {
+    "card": "github.com/trongtuyen99/Anatwin",
+    "sub": "Open source · MIT\nTechnology demo, not a medical device",
+    "dur": 4
+  }
+]

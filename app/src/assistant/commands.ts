@@ -1,7 +1,7 @@
 import type { Structure } from "../pkg/types";
 
 /**
- * Voice / text command layer (PRD F12). One set of functions, used by the
+ * Voice / text command layer. One set of functions, used by the
  * fixed patterns, by Gemini function calling (text) and by the Live API (voice).
  */
 

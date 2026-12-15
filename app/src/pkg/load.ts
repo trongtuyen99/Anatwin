@@ -76,7 +76,7 @@ export type Progress = (done: number, total: number, what: string) => void;
 
 const text = new TextDecoder();
 
-/** Check required fields and that every referenced file exists (PRD 5.5). */
+/** Check required fields and that every referenced file exists. */
 export async function validate(src: PackageSource, m: Manifest): Promise<{ errors: string[]; warnings: string[] }> {
   const errors: string[] = [];
   const warnings: string[] = [];

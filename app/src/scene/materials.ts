@@ -141,7 +141,7 @@ export interface GlassOptions {
 
 /**
  * Additive fresnel shell. Additive blending is order-independent, so nested
- * glass layers (skin, bones, liver) need no sorting (PRD section 4).
+ * glass layers (skin, bones, liver) need no sorting.
  */
 export function glassMaterial(o: GlassOptions): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({

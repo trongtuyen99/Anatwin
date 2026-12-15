@@ -1,4 +1,4 @@
-"""Write the patient summary and prepared Q&A of a Case Package with Gemini (PRD F9).
+"""Write the patient summary and prepared Q&A of a Case Package with Gemini.
 
 Run after scripts/build_case.py (which recreates the package from scratch).
 Writes narrative/summary.en.md and narrative/qa.json and adds a `narrative`

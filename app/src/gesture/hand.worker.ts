@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-// MediaPipe Gesture Recognizer off the render thread (PRD F11). It returns both
+// MediaPipe Gesture Recognizer off the render thread. It returns both
 // the 21 landmarks per hand and the canned gesture labels, so no separate
 // Hand Landmarker is needed.
 import { FilesetResolver, GestureRecognizer } from "@mediapipe/tasks-vision";

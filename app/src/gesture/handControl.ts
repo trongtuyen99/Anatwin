@@ -7,7 +7,7 @@ import { HandTracker } from "./tracker";
 const ROT_PER_WIDTH = Math.PI; // dragging across the whole camera image turns the model 180 degrees
 
 /**
- * Hand control spike (PRD F11, guest gestures G0 / G1 / G2): webcam ->
+ * Hand control spike (gestures G0 / G1 / G2): webcam ->
  * MediaPipe worker -> gesture engine -> camera, with on-screen feedback and a
  * metrics readout for checking the 60 FPS / 100 ms targets on the demo laptop.
  */

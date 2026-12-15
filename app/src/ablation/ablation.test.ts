@@ -59,7 +59,7 @@ const needle = (entry: [number, number, number], zone: [number, number, number] 
 });
 
 describe("AblationModel", () => {
-  it("levels follow the PRD table", () => {
+  it("levels follow the safety table", () => {
     expect([levelOf(1.9), levelOf(2), levelOf(4.9), levelOf(5)]).toEqual(["crimson", "amber", "amber", "cyan"]);
   });
 
