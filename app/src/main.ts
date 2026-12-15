@@ -5,6 +5,7 @@ import type { Structure } from "./pkg/types";
 import { preloadBoolean, splitLiver } from "./resection/boolean";
 import { ResectionModel, territoryTexture, type ResectionState } from "./resection/resection";
 import { cloneCut, evaluator, normalOf, type CutSurface } from "./resection/surface";
+import { needleCard } from "./ablation/needlePanel";
 import { HandControl } from "./gesture/handControl";
 import { shared, type TerritoryTextures } from "./scene/materials";
 import type { ExplodeGroup } from "./scene/explode";
@@ -38,6 +39,8 @@ const mpr = new MprView(mprHost);
 let quad = false;
 /** shared between the resection panel and the explode panel (F3 is locked while exploded) */
 const resectionState = { active: false, stop: () => {} };
+let needleState = { active: false, stop: () => {} };
+let syncNeedle = () => {};
 const handControl = new HandControl(viewer, app);
 let current: { c: LoadedCase; resection?: ResectionModel } | null = null;
 let selected: Structure | null = null;
@@ -133,11 +136,34 @@ function setup(c: LoadedCase) {
   viewer.build(m.structures, c.meshes, terr);
   viewer.setGhost(c.remnantMesh);
   viewer.setupExplode(m.thresholds.resectionMargin_mm);
+  viewer.setupNeedle(m.thresholds.ablationMargin_mm);
   tumorDistCache.clear();
   explodeSlider.value = "0";
   current = { c, resection };
   buildLayerPanel();
   buildRightPanel(c, resection);
+  needleState.stop();
+  const nc = needleCard(c, {
+    viewer,
+    toast: showToast,
+    beforeStart: () => {
+      if (viewer.exploding) {
+        showToast("Assemble the model first (X): distances are only true in place.");
+        return false;
+      }
+      resectionState.stop();
+      return true;
+    },
+    setLayers,
+    syncSlices: (o) => {
+      if (!quad) return;
+      mpr.setOverlay("needle", o?.shaft ?? null, [255, 255, 255, 255]);
+      mpr.setOverlay("zone", o?.zone ?? null, [251, 146, 60, 255]);
+    },
+  });
+  right.append(nc.card);
+  needleState = nc.state;
+  syncNeedle = () => void nc.sync();
   viewer.resetCamera(0);
   viewer.reveal(4000);
 }
@@ -174,6 +200,11 @@ const explodePanel = h("div.explode-panel", {},
 );
 
 function setExplode(level: number) {
+  if (level > 0 && needleState.active) {
+    showToast("The needle is placed at true positions. Remove it to explode the model.");
+    explodeSlider.value = "0";
+    return;
+  }
   if (level > 0 && resectionState.active) {
     showToast("Resection is locked to true positions. Stop the resection to explode the model.");
     explodeSlider.value = "0";
@@ -221,6 +252,7 @@ async function setQuad(on: boolean) {
     await mpr.load(current!.c);
     mprStatus.textContent = "";
     syncCut();
+    syncNeedle();
   } catch (err) {
     mprStatus.textContent = "";
     apply(false);
@@ -266,15 +298,19 @@ function buildLayerPanel() {
 
 function applyPreset(id: string) {
   const p = PRESETS.find((x) => x.id === id)!;
-  for (const [layer, v] of Object.entries(p.layers) as [LayerId, number][]) {
+  setLayers(p.layers);
+  if (p.focus) viewer.focus(p.focus);
+  else viewer.resetCamera();
+}
+
+function setLayers(layers: Partial<Record<LayerId, number>>) {
+  for (const [layer, v] of Object.entries(layers) as [LayerId, number][]) {
     if (!viewer.hasLayer(layer)) continue;
     viewer.setLayerVisible(layer, true);
     viewer.setLayerOpacity(layer, v);
     const inp = layerInputs.get(layer);
     if (inp) { inp.cb.checked = true; inp.slider.value = String(v); }
   }
-  if (p.focus) viewer.focus(p.focus);
-  else viewer.resetCamera();
 }
 
 // ---------------------------------------------------------------------------
@@ -403,6 +439,7 @@ function buildRightPanel(c: LoadedCase, resection: ResectionModel | undefined) {
       showToast("Assemble the model first (X): distances are only true in place.");
       return;
     }
+    if (!active) needleState.stop();
     if (committed) uncommit();
     active = !active;
     resectionState.active = active;

@@ -3,6 +3,7 @@ import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { MeshData, Structure } from "../pkg/types";
 import { CutWidget } from "./cutWidget";
 import { Exploder, type ExplodeGroup } from "./explode";
+import { NeedleWidget } from "./needleWidget";
 import { glassMaterial, liverMaterial, shared, solidMaterial, type TerritoryTextures } from "./materials";
 
 export type LayerId =
@@ -62,6 +63,7 @@ export class Viewer {
   private pointerDirty = false;
   private bounds = new THREE.Box3();
   readonly cut: CutWidget;
+  readonly needle: NeedleWidget;
   private exploder: Exploder;
   private isolated: string | null = null;
   private ghost?: THREE.Mesh;
@@ -89,6 +91,7 @@ export class Viewer {
     this.scene.add(this.root);
 
     this.cut = new CutWidget(this.scene, this.camera, this.renderer.domElement, this.controls);
+    this.needle = new NeedleWidget(this.scene, this.camera, this.renderer.domElement, this.controls);
     this.exploder = new Exploder(this.root);
     this.exploder.onFadeChange = () => this.applyAllLayers();
 
@@ -99,7 +102,7 @@ export class Viewer {
     let down = { x: 0, y: 0 };
     el.addEventListener("pointerdown", (e) => (down = { x: e.clientX, y: e.clientY }));
     el.addEventListener("pointerup", (e) => {
-      if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4 || this.cut.dragging) return;
+      if (Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4 || this.cut.dragging || this.needle.dragging) return;
       this.setPointer(e);
       const hit = this.pick();
       this.onSelect(hit?.s ?? null, this.lastHitPoint);
@@ -176,6 +179,12 @@ export class Viewer {
       if (s.group !== "skin") this.bounds.union(geo.boundingBox!);
     }
     for (const l of LAYERS) this.applyLayer(l.id);
+  }
+
+  /** Needle widget (F4): skin for entry snapping, tumor + margin shell. */
+  setupNeedle(margin_mm: number) {
+    this.needle.setSkin(this.items.find((i) => i.s.group === "skin")?.mesh ?? null);
+    this.needle.setTargetShell(this.items.filter((i) => i.s.group === "tumor").map((i) => i.mesh.geometry), margin_mm);
   }
 
   /** Prepare the exploded view (F7) once the structures are built. */
@@ -484,6 +493,7 @@ export class Viewer {
     const dt = Math.min((now - this.lastFrame) / 1000, 0.1);
     this.lastFrame = now;
     this.exploder.update(dt, shared.uTime.value);
+    this.needle.update(now);
     // fully exploded: the whole cluster drifts round slowly
     this.controls.autoRotate = this.exploder.level >= 1 && this.exploder.targetLevel >= 1 && !this.isolated;
     this.controls.autoRotateSpeed = 0.4;
@@ -494,7 +504,7 @@ export class Viewer {
       this.spin.el *= k;
     }
     this.controls.update();
-    if (this.pointerDirty && now - this.lastPick > 90 && !this.cut.dragging) {
+    if (this.pointerDirty && now - this.lastPick > 90 && !this.cut.dragging && !this.needle.dragging) {
       this.pointerDirty = false;
       this.lastPick = now;
       const hit = this.pick();

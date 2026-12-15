@@ -23,9 +23,9 @@ export class MprView {
   private nv: Niivue;
   private loadedFor: LoadedCase | null = null;
   private loading: Promise<void> | null = null;
-  private cutMesh: NVMesh | null = null;
-  private cutPending: MeshData | null = null;
-  private cutTimer = 0;
+  private overlays = new Map<string, NVMesh>();
+  private pending = new Map<string, { md: MeshData | null; rgba: [number, number, number, number] }>();
+  private overlayTimer = 0;
   private attached = false; // nv.gl throws until attached
   onLocation: (mm: [number, number, number], values: string) => void = () => {};
 
@@ -69,6 +69,7 @@ export class MprView {
     }
     this.nv.volumes.slice().forEach((v) => this.nv.removeVolume(v));
     this.nv.meshes.slice().forEach((x) => this.nv.removeMesh(x));
+    this.overlays.clear();
     const ref = m.volumes.find((v) => v.file === m.reference) ?? m.volumes[0];
     const win = ref?.window ?? WINDOWS[0].range;
     // Build the images from the package bytes: loadVolumes() would fetch `url`
@@ -145,19 +146,29 @@ export class MprView {
     if (this.nv.volumes[1]) this.nv.setOpacity(1, a);
   }
 
-  /** Resection surface shown as a cyan line on the slices; updates are throttled. */
+  /** Resection surface shown as a cyan line on the slices. */
   setCut(md: MeshData | null) {
-    this.cutPending = md;
-    if (this.cutTimer) return;
-    this.cutTimer = window.setTimeout(() => {
-      this.cutTimer = 0;
+    this.setOverlay("cut", md, [34, 211, 238, 255]);
+  }
+
+  /** Extra world-space meshes drawn on the slices (cut, needle, zone); updates are throttled. */
+  setOverlay(key: string, md: MeshData | null, rgba: [number, number, number, number]) {
+    this.pending.set(key, { md, rgba });
+    if (this.overlayTimer) return;
+    this.overlayTimer = window.setTimeout(() => {
+      this.overlayTimer = 0;
       if (!this.loadedFor) return;
-      if (this.cutMesh) this.nv.removeMesh(this.cutMesh);
-      this.cutMesh = null;
-      if (this.cutPending) {
-        this.cutMesh = this.mesh(this.cutPending, "cut", [34, 211, 238, 255]);
-        this.nv.addMesh(this.cutMesh);
+      for (const [k, { md: m, rgba: c }] of this.pending) {
+        const old = this.overlays.get(k);
+        if (old) this.nv.removeMesh(old);
+        this.overlays.delete(k);
+        if (m) {
+          const mesh = this.mesh(m, k, c);
+          this.overlays.set(k, mesh);
+          this.nv.addMesh(mesh);
+        }
       }
+      this.pending.clear();
       this.nv.drawScene();
     }, 120);
   }

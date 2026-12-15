@@ -64,7 +64,15 @@ export interface Manifest {
     heatSinkVesselRadius_mm: number;
   };
   uncertaintyZones?: { structure: string; note: I18n }[];
-  presets?: { id: string; kind: string; source?: string }[];
+  presets?: {
+    id: string;
+    kind: string;
+    source?: string;
+    /** needle presets: skin entry and target (RAS mm), zone size (mm) */
+    entry?: Vec3;
+    target?: Vec3;
+    zone_mm?: Vec3;
+  }[];
   attribution?: { dataset?: string; doi?: string; segmentationModel?: string };
 }
 
